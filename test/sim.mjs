@@ -46,7 +46,7 @@ function hand(h){
   // 認識側の実寸形状: 手の大きさの個人差、傾きの誤差、関節ごとの誤差
   const po=pose[h];po[0]+=(1+gs()*.02*HARD-po[0])*.2;po[1]+=(gs()*.08*HARD+(HARD>1?.12:0)-po[1])*.2;
   const L=C.map(p=>{const q=pix(p);const out=q[1]>474||q[1]<6||q[0]<6||q[0]>634,k=noise+(out?14:0);return{x:(Math.min(655,Math.max(-15,q[0]))+gs()*k)/640,y:(Math.min(492,Math.max(-12,q[1]))+gs()*k)/480,z:0};});
-  L.w=C.map(p=>{const q=p.map((v,i)=>(v-m[i])*po[0]/SC/1000);return{x:q[0]+gs()*.001*JN,y:q[1]*Math.cos(po[1])-q[2]*Math.sin(po[1])+gs()*.001*JN,z:q[1]*Math.sin(po[1])+q[2]*Math.cos(po[1])+gs()*.002*JN};});
+  L.w=C.map(p=>{const pq=pix(p),ow=pq[1]>474||pq[1]<6||pq[0]<6||pq[0]>634?.007:0;const q=p.map((v,i)=>(v-m[i])*po[0]/SC/1000+gs()*ow);return{x:q[0]+gs()*.001*JN,y:q[1]*Math.cos(po[1])-q[2]*Math.sin(po[1])+gs()*.001*JN,z:q[1]*Math.sin(po[1])+q[2]*Math.cos(po[1])+gs()*.002*JN};});
   return L;
 }
 scene=()=>{const m0=els.msg?.textContent??'',at=/止めてください|位置/.test(m0);
@@ -70,7 +70,7 @@ function upd(){lift.forEach(a=>a.fill(0));if(!act)return;const e=(now-act.t)/(ap
   for(const n of[act.f-1,act.f+1])if(n>=0&&n<5)lift[act.h][n]=act.A*act.co*b;}
 const wait=async(ms,f)=>{const e=now+ms;while(now<e){upd();f?.();await tick();}};
 const tap=async(h,f)=>{act={h,f,t:now,A:(26+rnd()*14)*(api.ready()?+(process.env.SOFT??1):1),co:+(process.env.CO??.25)+.2*rnd()};await wait(520*(api?.ready()?+(process.env.FAST??1):1));act=null;};
-let g=0;const T0=now;let last='';while(!api.ready()&&now-T0<150000&&g++<9000){ if(/叩いて/.test((els.msg?.textContent??els.s?.textContent)))await tap(g%2,1+g%4|0);else if(/滑らせ/.test(els.msg?.textContent)){const q0=now;slideOff=[60*Math.sin(now/1700),70*Math.sin(now/2600)];await wait(33);}else if(/倒して/.test(els.msg?.textContent)&&!E.STUBBORN){TILT+=.01;setUp();await wait(33);}else if(/離して/.test(els.msg?.textContent)&&away<400){away+=4;await wait(33);}else{slideOff=[0,0];await wait(200);}}
+let g=0;const T0=now;let last='';while(!api.ready()&&now-T0<150000&&g++<9000){ if(/叩いて/.test((els.msg?.textContent??els.s?.textContent)))await tap(g%2,1+g%4|0);else if(/滑らせ/.test(els.msg?.textContent)){const q0=now;slideOff=[(E.SMALL?20:60)*Math.sin(now/1700),(E.SMALL?18:70)*Math.sin(now/2600)];await wait(33);}else if(/倒して/.test(els.msg?.textContent)&&!E.STUBBORN){TILT+=.01;setUp();await wait(33);}else if(/離して/.test(els.msg?.textContent)&&away<400&&!E.STUBBORN){away+=4;await wait(33);}else{slideOff=[0,0];await wait(200);}}
 slideOff=[0,0];
 if(api.ready())console.log('合わせ',Math.round((now-T0)/1000)+'秒');
 if(!api.ready()){console.log(JSON.stringify({err:'合わせが終わらない',msg:(els.msg?.textContent??els.s?.textContent)}));process.exit();}
