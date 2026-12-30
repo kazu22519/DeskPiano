@@ -15,6 +15,7 @@ import {
   median,
   unit,
 } from './geometry.js';
+import { createHandTracker } from './hand-tracker.js';
 
 const byId = (id) => document.getElementById(id);
 const canvas = byId('c');
@@ -42,7 +43,8 @@ const HAND_BONES = [
 let cornerPixels = [];
 let pixelToKey = null;
 let keyToPixel = null;
-let handLandmarker;
+let handTracker;
+let latestHands = []; // 最後に認識した手。描画は毎コマ、認識は結果が届いた時だけ進む
 let faceLandmarker;
 let frameCount = 0;
 const handStates = new Map();
@@ -573,8 +575,7 @@ function placeWhenHandsRest(list, t) {
   placeKeyboard(lastPlacementLog);
   restingHands = null;
   isProvisional = false;
-  if (!wizard && !delegateRace)
-    setHands(Math.max(1, Math.min(2, lastPlacementLog.at(-1).lms.length)));
+  if (!wizard) setHands(Math.max(1, Math.min(2, lastPlacementLog.at(-1).lms.length)));
 }
 // 3D(机の面)と2D(元の画面)のどちらで置くか。3Dの結果が手の大きさと合わなければ2Dにする
 let lastPlacementLog = null;
@@ -1386,54 +1387,8 @@ function recordAlignmentTap(u, t) {
 }
 // おまかせ合わせ: 紙を自動で見つけ、接触と感度の測定まで順に進める
 // 手が見えている間にGPUとCPUを交互に測り、速いほうを残す(機種とブラウザで逆転するため)
-let createHandLandmarker = null;
-let delegateRace = null;
-let delegateName = 'GPU';
-function stepDelegateRace(ms, seen) {
-  if (!delegateRace || !seen) return;
-  const R = delegateRace;
-  if (R.i === 0 && !R.b) {
-    if (!R.asked) {
-      R.asked = true;
-      createHandLandmarker('CPU')
-        .then((h) => (R.b = h))
-        .catch(() => (delegateRace = null));
-    }
-    return;
-  }
-  if (R.skip > 0) {
-    R.skip--;
-    return;
-  } // 切り替え直後の探し直しは数えない
-  R.t[R.i].push(ms);
-  if (R.t[R.i].length < 24) return;
-  if (R.i === 0) {
-    R.a = handLandmarker;
-    handLandmarker = R.b;
-    R.i = 1;
-    R.skip = 5;
-    return;
-  }
-  const m = R.t.map(median);
-  const cpu = m[1] < m[0] * 0.9;
-  delegateName = cpu ? 'CPU' : 'GPU';
-  R.b = null;
-  if (cpu) R.a.close?.();
-  else {
-    handLandmarker.close?.();
-    handLandmarker = R.a;
-  }
-  delegateTimings = `GPU${m[0] | 0}/CPU${m[1] | 0}ms`;
-  delegateRace = null;
-  handCount = 2;
-  averageDetectMs = Math.min(...m);
-}
-let delegateTimings = '';
-let handCount = 2;
 function setHands(n) {
-  if (n === handCount || !handLandmarker?.setOptions) return;
-  handCount = n;
-  handLandmarker.setOptions({ numHands: n }).catch?.(() => {});
+  handTracker?.setNumHands(n);
 }
 let wizard = null;
 let lastSpoken = '';
@@ -1775,7 +1730,7 @@ function stepExam(lms, t) {
     .filter(([, b]) => b[0] < b[1])
     .map(([k, b]) => `${k}${b[0]}/${b[1]}`)
     .join(' ');
-  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${weak ? '　苦手：' + weak : ''}　版24 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${delegateName} ${delegateTimings} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${weak ? '　苦手：' + weak : ''}　版24 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
   exam = null;
   speak(score + '点です');
 }
@@ -1974,6 +1929,13 @@ const describeBody = (t) =>
     : poseLandmarker
       ? '体 −'
       : '';
+// 画面側に戻った時は、その理由も出す(実機の記録で見分けるため)
+function describeTracker() {
+  const { mode, delegate, timings, fallbackReason, problem } = handTracker;
+  const measured = timings ? ` GPU${timings.GPU | 0}/CPU${timings.CPU | 0}ms` : '';
+  const reason = problem || fallbackReason;
+  return `${mode === 'worker' ? '別処理' : '画面側'} ${delegate}${measured}${reason ? ` ${reason}` : ''}`;
+}
 let averageDetectMs = 0;
 let slowFrameCount = 0;
 let measuredFrameCount = 0;
@@ -2007,9 +1969,22 @@ function processFrame(now, meta) {
     startWizard();
   }
   const t = performance.now();
-  const res = handLandmarker.detectForVideo(video, t);
+  // 動きの速さは、処理した時刻ではなく撮影された時刻で測る
+  let shot = meta?.captureTime;
+  if (!(shot > t - 500 && shot <= t)) shot = now > t - 500 && now <= t ? now : t;
+  handTracker.isRaceAllowed = wizard?.step === 'slide';
+  handTracker.submit(shot); // 画面側で動く時は、この中で handleHands まで進む
+  runSafely('表示', () => {
+    drawScene({ landmarks: latestHands });
+    drawBody(latestHands, t);
+    drawScanView(latestHands, t);
+  });
+}
+// 認識の結果が届いた時に進める処理。同じ結果を2度数えないよう、案内や採点もここに置く
+function handleHands(res, shot, ms) {
+  if (matchMedia('(orientation:portrait)').matches) return; // 縦向きの間に届いた結果は捨てる
+  const t = performance.now();
   const seen = new Set();
-  const ms = performance.now() - t;
   averageDetectMs += (ms - averageDetectMs) * 0.05;
   if (ms > averageDetectMs * 1.4 && averageDetectMs > 5) slowFrameCount++;
   measuredFrameCount++;
@@ -2017,11 +1992,6 @@ function processFrame(now, meta) {
     slowFrameRate = slowFrameCount / measuredFrameCount;
     slowFrameCount = measuredFrameCount = 0;
   }
-  if (wizard?.step === 'slide' || delegateRace?.i === 1)
-    runSafely('速度測定', () => stepDelegateRace(ms, res.landmarks.length));
-  // 動きの速さは、処理した時刻ではなく撮影された時刻で測る
-  let shot = meta?.captureTime;
-  if (!(shot > t - 500 && shot <= t)) shot = now > t - 500 && now <= t ? now : t;
   if (shot <= lastCaptureAt) shot = lastCaptureAt + 1;
   if (lastCaptureAt)
     averageFrameMs += (Math.min(200, shot - lastCaptureAt) - averageFrameMs) * 0.05;
@@ -2029,6 +1999,7 @@ function processFrame(now, meta) {
   res.landmarks.forEach((lm, i) => (lm.world = res.worldLandmarks?.[i]));
   const found = trackHands(res.landmarks, shot);
   const lms = found.map((h) => ((h.lm.id = h.id), h.lm));
+  latestHands = lms;
   runSafely('補完', () => lms.forEach(repairCroppedJoints));
   if (
     ((!pixelToKey && (wizard || !cornerPixels.length)) || isProvisional) &&
@@ -2079,11 +2050,6 @@ function processFrame(now, meta) {
     (calibration && stepCalibration(t)) ||
     (octaveAlignment &&
       `人差し指で${octaveAlignment.us.length ? '右端の高いド' : '左端の低いド'}を叩いて`);
-  runSafely('表示', () => {
-    drawScene({ landmarks: lms });
-    drawBody(lms, t);
-    drawScanView(lms, t);
-  });
   const name = (m) =>
     ['ド', 'ド#', 'レ', 'レ#', 'ミ', 'ファ', 'ファ#', 'ソ', 'ソ#', 'ラ', 'ラ#', 'シ'][m % 12] +
     (m >= 72 ? '(高)' : m < 60 ? '(低)' : '');
@@ -2109,8 +2075,8 @@ function processFrame(now, meta) {
             .join(','),
         )
         .join(' | ') || '−'
-    }／${deskPlane ? `3D 机の角度${Math.round(Math.asin(Math.min(1, Math.abs(deskPlane.n[2]))) * 57.3)}° カメラの高さ${((deskPlane.d + 7) / 10).toFixed(0)}cm(${deskScan?.sensor ? tiltSource : tiltSource === '体から推定' ? '体と手から推定' : '手から推定'}) 画角${focalRatio.toFixed(2)}` : '2D'}／鍵盤${pixelToKey ? 'あり' : 'なし'}／手${lms.length}本／${describeBody(t)}／毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${delegateName} ${delegateTimings} 重いコマ${Math.round(slowFrameRate * 100)}%)／音 ${playing.join(' ') || '−'}${under.length ? '／' + under.join('／') : ''}`;
-  averageLatency = averageLatency * 0.9 + (performance.now() - (meta?.captureTime ?? t)) * 0.1;
+    }／${deskPlane ? `3D 机の角度${Math.round(Math.asin(Math.min(1, Math.abs(deskPlane.n[2]))) * 57.3)}° カメラの高さ${((deskPlane.d + 7) / 10).toFixed(0)}cm(${deskScan?.sensor ? tiltSource : tiltSource === '体から推定' ? '体と手から推定' : '手から推定'}) 画角${focalRatio.toFixed(2)}` : '2D'}／鍵盤${pixelToKey ? 'あり' : 'なし'}／手${lms.length}本／${describeBody(t)}／毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%)／音 ${playing.join(' ') || '−'}${under.length ? '／' + under.join('／') : ''}`;
+  averageLatency = averageLatency * 0.9 + (performance.now() - shot) * 0.1;
   byId('msg').textContent = guide
     ? guide
     : pixelToKey
@@ -2165,6 +2131,7 @@ function resetKeyboard() {
   cornerPixels = [];
   pixelToKey = keyToPixel = null;
   trackedHands = [];
+  latestHands = [];
   restingHands = null;
   draggedCorner = -1;
   isProvisional = false;
@@ -2293,6 +2260,18 @@ try {
 } catch {
   setView(0);
 }
+// 別スレッドは毎秒の枚数が増えるが、結果が届くまでは少し遅くなる。実機で比べて選べるようにする
+let isWorkerWanted = false;
+try {
+  isWorkerWanted = localStorage.getItem('worker') === '1';
+} catch {}
+byId('wkr').textContent = `認識：${isWorkerWanted ? '別スレッド' : '標準'}`;
+byId('wkr').onclick = () => {
+  try {
+    localStorage.setItem('worker', isWorkerWanted ? '0' : '1');
+    globalThis.location.reload();
+  } catch {}
+};
 byId('ped').onclick = toggleSustain;
 byId('flip').onclick = () => {
   isFaceChecked = true;
@@ -2442,19 +2421,27 @@ byId('go').onclick = async () => {
       },
       runningMode: 'VIDEO',
     });
-    createHandLandmarker = (d) =>
-      V.HandLandmarker.createFromOptions(files, {
-        ...model('hand_landmarker/hand_landmarker', d),
-        numHands: 2,
-        minHandDetectionConfidence: 0.5,
-        minHandPresenceConfidence: 0.5,
-        minTrackingConfidence: 0.45,
-      });
-    handLandmarker = await createHandLandmarker('GPU').catch(() => {
-      delegateName = 'CPU';
-      return createHandLandmarker('CPU');
+    const handModel = 'hand_landmarker/hand_landmarker';
+    const handOptions = {
+      numHands: 2,
+      minHandDetectionConfidence: 0.5,
+      minHandPresenceConfidence: 0.5,
+      minTrackingConfidence: 0.45,
+    };
+    handTracker = await createHandTracker({
+      isWorkerAllowed: isWorkerWanted,
+      createLandmarker: (delegate, numHands) =>
+        V.HandLandmarker.createFromOptions(files, {
+          ...model(handModel, delegate),
+          ...handOptions,
+          numHands,
+        }),
+      video,
+      moduleBase: base,
+      modelUrl: model(handModel).baseOptions.modelAssetPath,
+      options: handOptions,
     });
-    if (delegateName === 'GPU') delegateRace = { i: 0, t: [[], []], skip: 3, b: null };
+    handTracker.onResult = (res, shot, ms) => runSafely('手', () => handleHands(res, shot, ms));
     faceLandmarker = await V.FaceLandmarker.createFromOptions(
       files,
       model('face_landmarker/face_landmarker'),

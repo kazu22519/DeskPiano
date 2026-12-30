@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MODULES = ['geometry.js', 'audio.js', 'app.js'];
+const MODULES = ['geometry.js', 'audio.js', 'hand-tracker.js', 'app.js'];
 
 const read = (root, name) => fs.readFileSync(path.join(root, 'src', name), 'utf8');
 
@@ -13,7 +13,9 @@ export function bundleScript(root = ROOT) {
   return MODULES.map((name) =>
     read(root, name)
       .replace(/^import [\s\S]*? from '\.\/[^']+';\n/gm, '')
-      .replace(/^export /gm, ''),
+      .replace(/^export /gm, '')
+      // まとめた版にはWorkerのファイルがない。空にして、すぐ画面側の認識へ切り替えさせる
+      .replaceAll('import.meta.url', "''"),
   ).join('\n');
 }
 
