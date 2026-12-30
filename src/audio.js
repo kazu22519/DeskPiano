@@ -22,8 +22,8 @@ function createPluckBuffer(note) {
   return buffer;
 }
 
-function fadeOut(voice) {
-  voice.gainNode.gain.setTargetAtTime(0, audioContext.currentTime, RELEASE_SECONDS);
+function fadeOut(voice, delay = 0) {
+  voice.gainNode.gain.setTargetAtTime(0, audioContext.currentTime + delay, RELEASE_SECONDS);
 }
 
 // ボタンを押した直後に呼ぶ(ブラウザは利用者の操作なしに音を出せない)
@@ -38,13 +38,14 @@ export async function startAudio() {
 }
 
 // strength: 0(弱い)〜1(強い)
-export function playNote(note, strength) {
+// delay は、何秒後に鳴らすか
+export function playNote(note, strength, delay = 0) {
   const source = audioContext.createBufferSource();
   const gainNode = audioContext.createGain();
   source.buffer = noteBuffers[note];
   source.connect(gainNode).connect(audioContext.destination);
   gainNode.gain.value = 0.3 + 0.7 * strength;
-  source.start();
+  source.start(audioContext.currentTime + delay);
 
   const voice = { gainNode, held: true, note, strength, done: false };
   activeVoices.add(voice);
@@ -55,10 +56,10 @@ export function playNote(note, strength) {
   return voice;
 }
 
-export function releaseVoice(voice) {
+export function releaseVoice(voice, delay = 0) {
   if (!voice) return;
   voice.held = false;
-  if (!sustain) fadeOut(voice);
+  if (!sustain) fadeOut(voice, delay);
 }
 
 export function toggleSustain() {

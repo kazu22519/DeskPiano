@@ -50,6 +50,7 @@ const el = (id) =>
     setPointerCapture() {},
   });
 const played = [];
+const released = [];
 const stub = {
   document: { getElementById: el, body: { classList: { toggle() {} } } },
   performance: { now: () => now },
@@ -164,13 +165,20 @@ let src = "'use strict';\n" + bundleScript(file);
 src = src
   .replace(/await import\(base[^)]*\)/, '_V')
   .replace(/await import\(/g, 'await _imp(')
-  .replace('function playNote(note, strength) {', 'function playNote(note, strength) {__p(note);');
+  .replace(
+    'function playNote(note, strength, delay = 0) {',
+    'function playNote(note, strength, delay = 0) {__p(note, strength);',
+  )
+  .replace(
+    'function releaseVoice(voice, delay = 0) {',
+    'function releaseVoice(voice, delay = 0) {if (voice) __p(voice.note, null);',
+  );
 src +=
   ';return{litAt(x,f){let b=null,d=1e9;for(const h of trackedHands){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}if(!b)return null;const m=noteUnderFinger(b.id,f,b.lm[TIP_JOINTS[f]]);const i=whiteNotes.indexOf(m);return i<0?[NaN,1]:[i,0]},drawn(x,f){let b=null,d=1e9;for(const h of trackedHands){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}if(!b)return null;const p=b.lm[TIP_JOINTS[f]];return applyHomography(pixelToKey,p.x*canvas.width,p.y*canvas.height)},shown(x,f){let b=null,d=1e9;for(const h of trackedHands){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}return b&&noteUnderFinger(b.id,f,b.lm[TIP_JOINTS[f]])},get up(){return upVector},get desk(){return deskPlane},get fk(){return focalRatio},get N(){return whiteNotes.length},get H(){return pixelToKey},get Hi(){return keyToPixel},homography,map:applyHomography,noteAt,errors:()=>lastError,ready:()=>!!pixelToKey&&!wizard&&!calibration}';
 const AF = Object.getPrototypeOf(async function () {}).constructor;
 var api;
-api = await new AF(...Object.keys(stub), '_imp', '__p', src)(...Object.values(stub), null, (m) =>
-  played.push({ t: now, m }),
+api = await new AF(...Object.keys(stub), '_imp', '__p', src)(...Object.values(stub), null, (m, v) =>
+  (v === null ? released : played).push({ t: now, m, v }),
 );
 // 手: 内カメラの生画像。手首が上、指先が下(カメラ寄り)。画面の左右は鏡
 let TILT = (+(process.env.TILT ?? 30) * Math.PI) / 180;
@@ -246,11 +254,34 @@ function repose(h, [x, y, z]) {
     z + reach * +(E.WRIST ?? 0),
   ];
 }
+// 技法の試験での、手ごとの移動。travels に [手, 始まり, 終わり, 横の行き先(mm), 途中で上げる高さ, 着いた後の高さ] を並べる
+const travel = [
+  [0, 0],
+  [0, 0],
+];
+const travels = [];
+const base = [0, 0];
+function travelHands() {
+  while (travels.length && now >= travels[0][2]) {
+    const [h, , , x, , z] = travels.shift();
+    base[h] = x;
+    travel[h] = [x, z ?? 0];
+  }
+  for (const [h, from, to, x, arc] of travels) {
+    if (now < from) continue;
+    const r = (now - from) / (to - from);
+    travel[h] = [base[h] + (x - base[h]) * r, arc * Math.sin(Math.PI * r)];
+  }
+}
 function joints(h) {
   const up = REAL ? Math.max(...lift[h]) : 0;
   const [dx, dy, dz] = drift[h];
   return joints0(h).map(([x0, y0, z0]) => {
-    const [x, y, z] = repose(h, [x0 + dx, y0 + dy - up * 0.1, z0 + Math.max(0, dz) + up * 0.12]);
+    const [x, y, z] = repose(h, [
+      x0 + dx + travel[h][0],
+      y0 + dy - up * 0.1,
+      z0 + Math.max(0, dz) + up * 0.12 + travel[h][1],
+    ]);
     const b = y + DIST;
     return [
       x * Math.cos(YAW) - b * Math.sin(YAW),
@@ -429,10 +460,17 @@ const ENSLAVING = {
 };
 // 技法の試験(TECH)で使う、同時にいくつでも重なる打鍵。着地の時刻 land と、上げる高さ A、上げてから着くまでの長さ span
 const strokes = [];
-let slideX = [0, 0];
 function liftForStrokes() {
+  travelHands();
   for (const s of strokes) {
     const e = now - (s.land - s.span);
+    if (s.pose) {
+      // 打鍵ではなく、その間ずっと同じ高さに構える指
+      // 上げ下げは0.2秒かけてなめらかに
+      const up = Math.min(1, Math.max(0, Math.min((now - s.from) / 200, (s.land - now) / 200)));
+      lift[s.h][s.f] = Math.max(lift[s.h][s.f], s.A * up);
+      continue;
+    }
     if (e < 0 || e > s.span + (s.off ?? 0)) continue;
     const r = e / s.span;
     // 前半で上げ、後半で下ろす。スタッカートは、着いてすぐ離し、そっと戻す
@@ -557,6 +595,7 @@ if (E.TECH) {
   const lit = (h, f) => api.shown(pix(cam(...joints(h)[0]))[0] / 640, f);
   const pick = (list) => list[(rnd() * list.length) | 0];
   const ioi = +(E.IOI ?? 700); // 次の音までの時間(ms)
+  const wanted = [];
   const SHAPES = {
     // [手, 指] の組。null は順番に指を替える
     single: () => [[pick([0, 1]), 1 + ((rnd() * 4) | 0)]],
@@ -601,13 +640,130 @@ if (E.TECH) {
     alberti: (i) => [[0, [4, 0, 2, 0][i % 4]]],
     staccato: () => [[pick([0, 1]), 1 + ((rnd() * 4) | 0)]],
   };
+  const KEY = 23.5;
+  // 手が動く技法・音の長さや強さを見る技法。strokes と moves を並べ、正解は「その時に指の真下にある鍵」で決める
+  const PLANS = {
+    // 弱い音と強い音を交互に
+    dynamics: (t, i) => stroke(t, 1, 1 + ((i >> 1) % 3), i % 2 ? 27 : 13),
+    legato: (t, i) => stroke(t, 1, [0, 1, 2, 3, 4, 3, 2, 1][i % 8]),
+    // 小指で低音を押さえたまま、ほかの指で3音
+    bass: (t, i) => stroke(t, 0, [4, 1, 0, 1][i % 4]),
+    arpeggio: (t) => [0, 1, 2, 4].forEach((f, k) => stroke(t + k * 80, 1, f, 20, 200)),
+    grace: (t) => [1, 2].forEach((f, k) => stroke(t + k * 90, 1, f, 18, 150)),
+    mordent: (t) => [2, 3, 2].forEach((f, k) => stroke(t + k * 120, 1, f, 17, 130)),
+    // 親指くぐりを入れた、行きと帰りの8音ずつ
+    thumbunder: (t, i) => {
+      const k = i % 16;
+      stroke(t, 1, [0, 1, 2, 0, 1, 2, 3, 4, 4, 3, 2, 1, 0, 2, 1, 0][k]);
+      if (k === 3) travels.push([1, t - ioi * 0.8, t - 30, 0, 3]);
+      if (k === 13) travels.push([1, t - ioi * 0.8, t - 30, -3 * KEY, 3]);
+      if (!i) travels.push([1, t - 1500, t - 700, -3 * KEY, 0]); // 右端からはみ出さないよう、左に寄せて始める
+    },
+    leap: (t, i) => {
+      if (!i) travels.push([0, t - 1500, t - 700, -3 * KEY, 0]); // 左手と重ならないようどけておく
+      travels.push([1, t - 420, t - 90, i % 2 ? -5 * KEY : 0, 25]);
+      stroke(t, 1, 2, 20, 180);
+    },
+    cross: (t, i) => {
+      if (!i) travels.push([0, t - 1500, t - 700, 150, 0], [1, t - 1500, t - 700, -150, 0]);
+      stroke(t, i % 2, 1 + (i % 3));
+    },
+    gliss: (t, i) => {
+      if (!i) travels.push([0, t - 1500, t - 700, -3 * KEY, 0]); // 左手と重ならないようどけておく
+      const x = i % 2 ? 0 : -7 * KEY;
+      stroke(t, 1, 1);
+      for (const f of [0, 2, 3, 4])
+        strokes.push({ h: 1, f, A: 16, pose: true, from: t - 200, land: t + 700 });
+      travels.push([1, t + 60, t + 660, x, 0]);
+      for (let k = 1; k <= 7; k++)
+        wanted.push({ h: 1, f: 1, land: t + 60 + (k * 600) / 7, m: null });
+    },
+    // 手を持ち上げて隣へ置き直してから、1音だけ弾く。置いた時に鳴ったら余分
+    rehop: (t, i) => {
+      travels.push([1, t - 900, t - 640, i % 2 ? -1.5 * KEY : 0, 26]);
+      stroke(t, 1, 1 + (i % 4));
+    },
+    wrist3: (t) => wristStroke(t, [0, 2, 4]),
+    cluster: (t) => wristStroke(t, [0, 1, 2, 3, 4]),
+  };
+  function stroke(land, h, f, A = 21, span = 220) {
+    strokes.push({ h, f, land, span, A: A * (0.9 + 0.2 * rnd()) });
+    wanted.push({ h, f, land, m: null, hit: false });
+  }
+  function wristStroke(t, fingers) {
+    travels.push([1, t - 260, t, 0, 26]);
+    for (let f = 0; f < 5; f++)
+      if (fingers.includes(f)) wanted.push({ h: 1, f, land: t, m: null, hit: false });
+      else strokes.push({ h: 1, f, A: 14, pose: true, from: t - 450, land: t + 450 });
+  }
+  if (PLANS[E.TECH]) {
+    await wait(500);
+    const t0 = now + 1800;
+    const from = played.length;
+    const count = +(E.COUNT ?? 48);
+    for (let i = 0; i < count; i++) PLANS[E.TECH](t0 + i * ioi, i);
+    wanted.sort((p, q) => p.land - q.land);
+    travels.sort((p, q) => p[1] - q[1]);
+    // 境目の近くでは、隣の鍵も正解に入れる
+    const under = ({ h, f }) => {
+      const held = lift[h].slice();
+      lift[h].fill(0);
+      const [u] = api.map(api.H, ...pix(cam(...joints(h)[4 + 4 * f])));
+      held.forEach((v, k) => (lift[h][k] = v));
+      return new Set([u - 0.4, u, u + 0.4].map((x) => api.noteAt(x, 0.2)));
+    };
+    let next = 0;
+    await wait(1800 + count * ioi + 900, () => {
+      while (next < wanted.length && now >= wanted[next].land) {
+        wanted[next].keys = under(wanted[next]);
+        next++;
+      }
+    });
+    let extra = 0;
+    const late = [];
+    for (const p of played.slice(from)) {
+      const w = wanted.find(
+        (q) => !q.by && q.keys?.has(p.m) && p.t > q.land - 90 && p.t < q.land + 330,
+      );
+      if (w) {
+        w.by = p;
+        late.push(p.t - w.land);
+      } else extra++;
+    }
+    late.sort((x, y) => x - y);
+    let hit = wanted.filter((q) => q.by).length / wanted.length;
+    const offAt = (p) => released.find((q) => q.m === p.m && q.t >= p.t)?.t ?? 1e12;
+    if (E.TECH === 'dynamics') {
+      const pairs = wanted.slice(1).map((q, i) => [wanted[i], q]);
+      hit =
+        pairs.filter(([a, b], i) => a.by && b.by && (i % 2 ? a.by.v > b.by.v : a.by.v < b.by.v))
+          .length / pairs.length;
+    } else if (E.TECH === 'legato') {
+      const pairs = wanted.slice(1).map((q, i) => [wanted[i], q]);
+      hit =
+        pairs.filter(([a, b]) => a.by && b.by && Math.abs(offAt(a.by) - b.by.t) < 200).length /
+        pairs.length;
+    } else if (E.TECH === 'bass') {
+      const ok = wanted.map((q, i) =>
+        i % 4 ? !!q.by : !!q.by && offAt(q.by) > q.land + 3 * ioi - 50,
+      );
+      hit = ok.filter(Boolean).length / ok.length;
+    }
+    console.log(
+      JSON.stringify({
+        hit: +hit.toFixed(3),
+        extra: +(extra / wanted.length).toFixed(3),
+        late: Math.round(late[late.length >> 1] ?? 0),
+      }),
+    );
+    process.exit();
+  }
   const make = SHAPES[E.TECH];
   const span = Math.min(220, ioi * 1.3); // 速いほど、上げ下げも短く小さくなる
   const size = Math.min(1, 0.45 + ioi / 700);
   await wait(500);
   const from = played.length;
   const t0 = now + 600;
-  const wanted = [];
   const count = +(E.COUNT ?? 80);
   for (let i = 0; i < count; i++) {
     const land = t0 + i * ioi;
