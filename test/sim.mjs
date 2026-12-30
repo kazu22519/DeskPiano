@@ -61,14 +61,14 @@ const tick=async()=>{const dt=1000/fps;now+=dt*(.85+.3*rnd());if(E.SENSOR!=='0')
 await els.go.onclick();if(!cb){console.log("起動失敗",els.s.textContent);process.exit(1)}
 // 1打鍵: 90msで上げ、70msで下ろす。隣の指が25〜45%つられる
 let act=null; const taps=[];
-function upd(){lift.forEach(a=>a.fill(0));if(!act)return;const e=now-act.t;
+function upd(){lift.forEach(a=>a.fill(0));if(!act)return;const e=(now-act.t)/(api.ready()?+(process.env.FAST??1):1);
   const a=e<110?e/110:e<150?1:e<220?1-(e-150)/70:0;
   lift[act.h][act.f]=act.A*a;
   // つられた指は少し先に動き終わる
   const e2=e+25,b=e2<110?e2/110:e2<150?1:e2<220?1-(e2-150)/70:0;
   for(const n of[act.f-1,act.f+1])if(n>=0&&n<5)lift[act.h][n]=act.A*act.co*b;}
 const wait=async(ms,f)=>{const e=now+ms;while(now<e){upd();f?.();await tick();}};
-const tap=async(h,f)=>{act={h,f,t:now,A:(26+rnd()*14)*(api.ready()?+(process.env.SOFT??1):1),co:+(process.env.CO??.25)+.2*rnd()};await wait(520);act=null;};
+const tap=async(h,f)=>{act={h,f,t:now,A:(26+rnd()*14)*(api.ready()?+(process.env.SOFT??1):1),co:+(process.env.CO??.25)+.2*rnd()};await wait(520*(api?.ready()?+(process.env.FAST??1):1));act=null;};
 let g=0;const T0=now;let last='';while(!api.ready()&&now-T0<150000&&g++<9000){ if(/叩いて/.test((els.msg?.textContent??els.s?.textContent)))await tap(g%2,1+g%4|0);else if(/滑らせ/.test(els.msg?.textContent)){const q0=now;slideOff=[60*Math.sin(now/1700),70*Math.sin(now/2600)];await wait(33);}else{slideOff=[0,0];await wait(200);}}
 slideOff=[0,0];
 if(api.ready())console.log('合わせ',Math.round((now-T0)/1000)+'秒');
@@ -78,13 +78,13 @@ const N=200;
 for(let i=0;i<N;i++){
   const h=HANDS===1?1:rnd()<.5?0:1,f=1+(rnd()*4|0);
   wob.forEach(w=>{w[0]=gs()*1.5;w[1]=gs()*1.5});
-  const reach=E.BLACK?45:0;wob.forEach(w=>{w[1]+=reach});await wait(300);
+  const reach=E.BLACK?45:0;wob.forEach(w=>{w[1]+=reach});await wait(E.FAST?60:300);
   const tip=pix(cam(...joints(h)[4+4*f]));
   const want=api.noteAt(...api.map(api.H,...tip)), n=played.length, t0=now;
   if([61,63,66,68,70].includes(want))black++;
   await tap(h,f);
   const got=played.slice(n);
-  if(!got.length)miss++;else if(got[0].m===want){ok++;delay.push(got[0].t-t0-220);}else wrong++;
+  if(!got.length)miss++;else if(got[0].m===want){ok++;delay.push(got[0].t-t0-220*(+(E.FAST??1)));}else wrong++;
   extra+=Math.max(0,got.length-1);
 }
 // 60秒: 静止と手の移動だけ(鳴ってはいけない)

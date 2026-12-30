@@ -1,0 +1,16 @@
+// 使い方: node test/score.mjs [index.html]  模擬の手で条件ごとに採点する
+// 得点 = 100 × 狙った鍵だけが鳴った回数 ÷ (叩いた回数 + 余分に鳴った回数 + 1分間に勝手に鳴った回数)
+import {execFile} from 'child_process';import {dirname,join} from 'path';import {fileURLToPath} from 'url';
+const dir=dirname(fileURLToPath(import.meta.url)), file=process.argv[2]??join(dir,'../index.html');
+const S=[['標準',{},'30','1',.02],['低いスマホ(直置き)',{HGT:37,TILT:5},'30','1',.02],['見下ろし',{HGT:250,TILT:45,DIST:250},'30','1',.02],['スマホが斜め',{TILT:25,YAW:12},'30','1',.02],
+['片手',{HANDS:1},'30','1',.02],['黒鍵',{BLACK:1},'30','1',.02],['弱い打鍵',{SOFT:.55},'30','1',.02],['隣の指がつられる',{CO:.55},'30','1',.02],['認識のぶれ大',{HARD:3},'30','2.5',.02],
+['暗い(毎秒15枚)',{},'15','1.5',.02],['手を時々見失う',{},'30','1',.2],['速い連打(1秒に3回強)',{FAST:.5},'30','1',.02],['速い連打・暗い',{FAST:.6},'20','1.5',.05],['悪条件が重なる',{SOFT:.6,CO:.45,HARD:3},'20','2',.1]];
+const run=(e,f,n,seed,d)=>new Promise(ok=>execFile('node',[join(dir,'sim.mjs'),file,f,n,seed,d],{env:{...process.env,...Object.fromEntries(Object.entries(e).map(([k,v])=>[k,String(v)]))}},(x,o)=>{const l=o.split('\n').find(q=>q.startsWith('{"ok"'));ok(l?JSON.parse(l):null);}));
+const only=process.env.ONLY?.split(',').map(Number);if(only)S.splice(0,S.length,...S.filter((_,i)=>only.includes(i)));
+let sum=0;
+for(const [name,e,f,n,d] of S){
+  const R=await Promise.all((process.env.SEEDS??"1,2,3").split(",").map(k=>run(e,f,n,String(k),String(d))));
+  const v=R.map(q=>q?100*q.ok*200/(200+q.extra*200+q.ghostPerMin):0), a=v.reduce((x,y)=>x+y)/3, av=k=>(100*R.reduce((x,q)=>x+(q?.[k]??0),0)/3).toFixed(1);
+  sum+=a;console.log(`${a.toFixed(0).padStart(4)}点  正解${av('ok')}% 違う鍵${av('wrong')}% 鳴らない${av('miss')}%  ${name}${R.some(q=>!q)?' (合わせ失敗あり)':''}`);
+}
+console.log(`平均 ${(sum/S.length).toFixed(1)}点`);
