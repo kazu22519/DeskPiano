@@ -233,11 +233,24 @@ function moveHands(ms) {
   for (const h of [0, 1])
     drift[h] = drift[h].map((v, i) => persist(v, keep, [5, 5, 1.5][i] * REAL));
 }
+// 合わせの後、弾く時だけ姿勢が変わる人。WRIST 手首を上げる(mm)、SHIFTY 前後(+でスマホ側)、SHIFTX 左右、TWIST 手の向き(度)
+function repose(h, [x, y, z]) {
+  if (!api?.ready()) return [x, y, z];
+  const [cx, cy] = pos(h);
+  const a = +(E.TWIST ?? 0) * D * (h ? 1 : -1);
+  const [u, v] = [x - cx, y - cy];
+  const reach = Math.max(0, Math.min(1, 1 - v / 85)); // 手首ほど大きく、指先は机のまま
+  return [
+    cx + u * Math.cos(a) - v * Math.sin(a) + +(E.SHIFTX ?? 0),
+    cy + u * Math.sin(a) + v * Math.cos(a) + +(E.SHIFTY ?? 0),
+    z + reach * +(E.WRIST ?? 0),
+  ];
+}
 function joints(h) {
   const up = REAL ? Math.max(...lift[h]) : 0;
   const [dx, dy, dz] = drift[h];
   return joints0(h).map(([x0, y0, z0]) => {
-    const [x, y, z] = [x0 + dx, y0 + dy - up * 0.1, z0 + Math.max(0, dz) + up * 0.12];
+    const [x, y, z] = repose(h, [x0 + dx, y0 + dy - up * 0.1, z0 + Math.max(0, dz) + up * 0.12]);
     const b = y + DIST;
     return [
       x * Math.cos(YAW) - b * Math.sin(YAW),
