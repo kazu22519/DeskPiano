@@ -10,7 +10,7 @@ const el=id=>els[id]??={id,style:{},value:id==='sens'?'1.2':'20',classList:{togg
   getBoundingClientRect:()=>({left:0,top:0,width:640,height:480}),videoWidth:640,videoHeight:480,requestVideoFrameCallback(f){cb=f},setPointerCapture(){}};
 const played=[];
 const stub={document:{getElementById:el,body:{classList:{toggle(){}}}},performance:{now:()=>now},matchMedia:()=>({matches:false}),window:{addEventListener:(k,f)=>{stub.tiltf=f}},screen:{orientation:{angle:+(process.env.ANG??90)}},
- localStorage:{getItem:()=>null,setItem(){}},navigator:{mediaDevices:{getUserMedia:async()=>({})}},
+ localStorage:{getItem:k=>k==='view'?(process.env.VIEW??null):null,setItem(){}},navigator:{mediaDevices:{getUserMedia:async()=>({})}},
  OffscreenCanvas:class{constructor(w,h){this.width=w;this.height=h}getContext(){return ctx}},
  AudioContext:class{sampleRate=8000;currentTime=0;async resume(){}createBuffer(a,n){return{getChannelData:()=>new Float32Array(n)}}
   createBufferSource(){return{connect:x=>x,start(){}}}createGain(){return{gain:{setTargetAtTime(){}},connect:x=>x}}}};
@@ -33,8 +33,9 @@ const pix=p=>[p[0]/p[2]*640*FK+320,p[1]/p[2]*640*FK+240];
 const DIST=+(E.DIST??330);let slideOff=[0,0];
 const pos=(h)=>[(HANDS===1?0:h?62:-62)+wob[h][0]+slideOff[0],-DIST-95+wob[h][1]+slideOff[1]];
 const lift=[[0,0,0,0,0],[0,0,0,0,0]], wob=[[0,0],[0,0]];
-const YAW=+(E.YAW??0)*D,HARD=+(E.HARD??1);
-function joints(h){return joints0(h).map(([x,y,z])=>{const b=y+DIST;return[x*Math.cos(YAW)-b*Math.sin(YAW),x*Math.sin(YAW)+b*Math.cos(YAW)-DIST,z];});}
+const JN=+(E.JN??1);const YAW=+(E.YAW??0)*D,HARD=+(E.HARD??1);
+let liftZ=0;
+function joints(h){return joints0(h).map(([x,y,z])=>{const b=y+DIST;return[x*Math.cos(YAW)-b*Math.sin(YAW),x*Math.sin(YAW)+b*Math.cos(YAW)-DIST,z+liftZ];});}
 function joints0(h){const [cx,cy]=pos(h),s=h?1:-1,J=[[cx,cy,28]];
   for(let f=0;f<5;f++)for(let j=0;j<4;j++){const r=j/3,b=[30,62,66,62,54][f];
     J.push([cx+X[f]*s*(f?.85+.15*r:.5+.5*r),cy+b+(Y[f]-b)*r,(f?46:28)*(1-r)+22*Math.sin(3.14*r)+7+lift[h][f]*r]);}
@@ -45,7 +46,7 @@ function hand(h){
   // 認識側の実寸形状: 手の大きさの個人差、傾きの誤差、関節ごとの誤差
   const po=pose[h];po[0]+=(1+gs()*.02*HARD-po[0])*.2;po[1]+=(gs()*.08*HARD+(HARD>1?.12:0)-po[1])*.2;
   const L=C.map(p=>{const q=pix(p);return{x:(q[0]+gs()*noise)/640,y:(q[1]+gs()*noise)/480,z:0};});
-  L.w=C.map(p=>{const q=p.map((v,i)=>(v-m[i])*po[0]/SC/1000);return{x:q[0]+gs()*.001,y:q[1]*Math.cos(po[1])-q[2]*Math.sin(po[1])+gs()*.001,z:q[1]*Math.sin(po[1])+q[2]*Math.cos(po[1])+gs()*.002};});
+  L.w=C.map(p=>{const q=p.map((v,i)=>(v-m[i])*po[0]/SC/1000);return{x:q[0]+gs()*.001*JN,y:q[1]*Math.cos(po[1])-q[2]*Math.sin(po[1])+gs()*.001*JN,z:q[1]*Math.sin(po[1])+q[2]*Math.cos(po[1])+gs()*.002*JN};});
   return L;
 }
 scene=()=>{const m0=els.msg?.textContent??'',at=/止めてください|位置/.test(m0);
@@ -87,6 +88,10 @@ for(let i=0;i<N;i++){
   if(!got.length)miss++;else if(got[0].m===want){ok++;delay.push(got[0].t-t0-220*(+(E.FAST??1)));}else wrong++;
   extra+=Math.max(0,got.length-1);
 }
+// 空中: 手を机から浮かせて同じ動きをする(鳴ってはいけない)。25/45/80mm、各40回
+const air=[];
+for(const z of [25,45,80]){const n0=played.length;liftZ=z;wob.forEach(w=>{w[0]=0;w[1]=0});await wait(500);const n1=played.length;
+  for(let i=0;i<40;i++){await wait(120);await tap(HANDS===1?1:i%2,1+(rnd()*4|0));}air.push((played.length-n1)/40);liftZ=0;await wait(400);}
 // 60秒: 静止と手の移動だけ(鳴ってはいけない)
 const n=played.length;let ph=0;await wait(60000,()=>{ph+=.05;wob[0]=[Math.sin(ph)*25,Math.cos(ph*.7)*14];wob[1]=[Math.sin(ph*.8)*25,Math.sin(ph)*14];});
 delay.sort((a,b)=>a-b);
@@ -96,4 +101,4 @@ const wd=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);const mm={表示の鍵幅:+(wd(b
 const nd=api.desk?Math.acos(Math.min(1,api.desk.n.reduce((q,v,i)=>q+v*upc[i],0)))/D:null;
 const yv=api.desk&&api.desk.ux;const tx=cam(Math.cos(YAW),Math.sin(YAW),0).map((v,i)=>v-cam(0,0,0)[i]);
 console.log(JSON.stringify({...mm,向き誤差:yv&&+(Math.acos(Math.min(1,yv.reduce((q,v,i)=>q+v*tx[i],0)))/D).toFixed(1),三次元:!!api.desk,角度誤差:nd&&+nd.toFixed(1),高さ誤差mm:api.desk&&Math.round(api.desk.d+7-HGT),画角:+api.fk.toFixed(3),鍵幅mm:+(120/(a1[0]-a0[0])).toFixed(1),奥行mm:+(80/(b1[1]-b0[1])).toFixed(0),横流れ鍵:+((b1[0]-b0[0])).toFixed(2),鍵数:api.N,tol:api.desk&&Math.round(api.desk.tol)}));
-console.log(JSON.stringify({ok:ok/N,miss:miss/N,wrong:wrong/N,extra:extra/N,blackAtRest:black/N,ghostPerMin:played.length-n,delayMs:Math.round(delay[delay.length>>1]),sens:els.sens.value}));
+console.log(JSON.stringify({ok:ok/N,miss:miss/N,wrong:wrong/N,extra:extra/N,air,blackAtRest:black/N,ghostPerMin:played.length-n,delayMs:Math.round(delay[delay.length>>1]),sens:els.sens.value}));
