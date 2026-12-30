@@ -99,3 +99,14 @@ body:not(.dbg) #res {
   font-size: 18px;
   line-height: 1.7;
 }
+
+/* 完全に隠すと、iPhoneでは映像の更新が止まることがある。見えない大きさで画面に残す */
+#v {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 2px;
+  height: 2px;
+  opacity: 0.01;
+  pointer-events: none;
+}

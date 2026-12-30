@@ -1926,7 +1926,7 @@ function stepExam(lms, t) {
   E.ghost = E.log.length;
   const n = E.list.length;
   const score = Math.round((100 * E.right) / (n + E.extra + E.ghost));
-  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版29 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版30 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
   exam = null;
   speak(score + '点です');
 }
@@ -2130,7 +2130,7 @@ function describeTracker() {
   const { mode, delegate, timings, fallbackReason, problem } = handTracker;
   const measured = timings ? ` GPU${timings.GPU | 0}/CPU${timings.CPU | 0}ms` : '';
   const reason = problem || fallbackReason;
-  return `${mode === 'worker' ? '別処理' : '画面側'}${isLight ? '・軽い' : ''} ${delegate}${measured}${reason ? ` ${reason}` : ''}`;
+  return `${mode === 'worker' ? '別処理' : '画面側'}${isLight ? '・軽い' : ''}${recoveries.length ? `・復帰${recoveries.length}回 ${recoveries.at(-1)}` : ''} ${delegate}${measured}${reason ? ` ${reason}` : ''}`;
 }
 let averageDetectMs = 0;
 let slowFrameCount = 0;
@@ -2270,7 +2270,7 @@ function handleHands(res, shot, ms) {
   const playing = [];
   handStates.forEach((h) => h.fingers.forEach((f) => f.voice && playing.push(name(f.voice.note))));
   byId('res').textContent =
-    `版29${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
+    `版30${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
       lms
         .map((lm) =>
           (fingertipHeights(lm) ?? [])
@@ -2298,7 +2298,7 @@ function handleHands(res, shot, ms) {
             ? 'ペダル中'
             : upVector && upVector[2] > 0.45
               ? `スマホが${Math.round(Math.asin(upVector[2]) * 57.3)}°上向きで、指が映りません（25°以下で弾けます）`
-              : fallbackReason || (isTapMeasured ? '弾けます（版29）' : TAP_FAILED_NOTE);
+              : fallbackReason || (isTapMeasured ? '弾けます（版30）' : TAP_FAILED_NOTE);
 }
 // 途中で問題が起きても映像と案内を止めない
 let lastError = '';
@@ -2318,14 +2318,79 @@ function runSafely(name, f) {
     if (name === '体' && errorCounts[name] > 5) poseLandmarker = null;
   }
 }
-// 映像が届かなくなったら動かし直し、だめなら知らせる(黙って止まったままにしない)
+// iPhoneでは、カメラやGPUが知らせなしに止められることがある。止まったら合わせの結果を残したまま起動し直す
+const STALL_MS = 2000;
+const REOPEN_EVERY_MS = 6000;
+let cameraStream = null; // 参照を持っておかないと、使用中でも片づけられることがある
 let lastFrameAt = 0;
-function checkFrozen() {
-  const silent = performance.now() - lastFrameAt;
-  if (document.hidden || silent < 3000) return;
-  video.play()?.catch?.(() => {});
-  if (silent > 6000)
-    byId('msg').textContent = `映像が止まりました（${stage}）。ページを読み直してください`;
+let lastReopenAt = 0;
+let isReopening = false;
+let frameLoop = 0;
+let engineErrors = 0;
+let isEngineLost = false;
+const recoveries = []; // 起動し直した理由。結果の画面に出す
+let restartHandTracker = null; // 開始した後に入る
+// GPUの作業場所が取り上げられたら気づけるよう、こちらで作って渡す
+function watchedCanvas() {
+  const surface = document.createElement('canvas');
+  surface.addEventListener?.('webglcontextlost', () => (isEngineLost = true));
+  return surface;
+}
+async function openCamera() {
+  cameraStream?.getTracks().forEach((track) => track.stop());
+  cameraStream = await navigator.mediaDevices.getUserMedia({
+    video: {
+      facingMode: 'user',
+      width: { ideal: 640 },
+      height: { ideal: 480 },
+      frameRate: { ideal: isLight ? 30 : 60 },
+    },
+  });
+  video.srcObject = cameraStream;
+  try {
+    const track = cameraStream.getVideoTracks()[0];
+    const zoom = track.getCapabilities?.().zoom;
+    if (zoom?.min) await track.applyConstraints({ advanced: [{ zoom: zoom.min }] });
+  } catch {} // 一番広く映す
+  await video.play();
+}
+function startFrameLoop() {
+  const id = ++frameLoop;
+  const next = (now, meta) => {
+    if (id !== frameLoop) return; // 起動し直す前の流れは終わらせる
+    handleVideoFrame(now, meta);
+    video.requestVideoFrameCallback(next);
+  };
+  video.requestVideoFrameCallback(next);
+}
+const cameraTrouble = () => {
+  const track = cameraStream?.getVideoTracks?.()[0];
+  if (track?.readyState === 'ended') return 'カメラ終了';
+  return track?.muted ? 'カメラ停止' : '映像停止';
+};
+async function checkFrozen() {
+  const now = performance.now();
+  if (document.hidden || isReopening) return;
+  const isStalled = now - lastFrameAt > STALL_MS;
+  if (!isStalled && !isEngineLost) return;
+  if (now - lastReopenAt < REOPEN_EVERY_MS) return;
+  lastReopenAt = now;
+  isReopening = true;
+  const reason = isStalled ? cameraTrouble() : '手のAI停止';
+  recoveries.push(`${reason}@${stage}`);
+  byId('msg').textContent = `止まったので動かし直しています（${reason}）`;
+  try {
+    if (isStalled) {
+      await openCamera();
+      startFrameLoop();
+      lastFrameAt = performance.now();
+    }
+    if (isEngineLost) await restartHandTracker();
+  } catch (e) {
+    byId('msg').textContent =
+      `動かし直せませんでした。ほかのカメラのタブを閉じて、ページを読み直してください（${reason}：${e.message}）`;
+  }
+  isReopening = false;
 }
 const WIZARD_STAGES = {
   aim: 'カメラ',
@@ -2341,15 +2406,17 @@ function currentStage() {
 function handleVideoFrame(now, meta) {
   lastFrameAt = performance.now();
   markStage(currentStage());
+  if (!video.videoWidth) return;
   try {
     processFrame(now, meta);
+    engineErrors = 0;
   } catch (e) {
     console.error(e);
     lastError = String(e?.message ?? e).slice(0, 80);
     byId('msg').textContent = '問題が起きました：' + lastError;
     frameCount++;
+    if (++engineErrors > 10) isEngineLost = true;
   }
-  video.requestVideoFrameCallback(handleVideoFrame);
 }
 function resetKeyboard() {
   handStates.forEach((s) => s.fingers.forEach((f) => releaseVoice(f.voice)));
@@ -2518,7 +2585,7 @@ try {
     isLight = true;
     localStorage.setItem('light', '1');
     localStorage.removeItem('worker');
-    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版29）`;
+    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版30）`;
   }
 } catch {}
 byId('lit').textContent = `動作：${isLight ? '軽い' : 'ふつう'}`;
@@ -2670,20 +2737,7 @@ byId('go').onclick = async () => {
     speak('準備しています'); // 音声案内も、押した直後に1度話さないと使えない
     await startAudio();
     await ask;
-    video.srcObject = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: 'user',
-        width: { ideal: 640 },
-        height: { ideal: 480 },
-        frameRate: { ideal: isLight ? 30 : 60 },
-      },
-    });
-    try {
-      const tr_ = video.srcObject.getVideoTracks()[0];
-      const z = tr_.getCapabilities?.().zoom;
-      if (z?.min) await tr_.applyConstraints({ advanced: [{ zoom: z.min }] });
-    } catch {} // 一番広く映す
-    await video.play();
+    await openCamera();
     markStage('手のAIの読み込み');
     const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
     const V = await import(base + '/vision_bundle.mjs');
@@ -2702,25 +2756,32 @@ byId('go').onclick = async () => {
       minHandPresenceConfidence: 0.5,
       minTrackingConfidence: 0.45,
     };
-    handTracker = await createHandTracker({
-      isWorkerAllowed: isWorkerWanted,
-      isRaceWanted: !isLight,
-      createLandmarker: (delegate, numHands) =>
-        V.HandLandmarker.createFromOptions(files, {
-          ...model(handModel, delegate),
-          ...handOptions,
-          numHands,
-        }),
-      video,
-      moduleBase: base,
-      modelUrl: model(handModel).baseOptions.modelAssetPath,
-      options: handOptions,
-    });
-    handTracker.onResult = (res, shot, ms) => runSafely('手', () => handleHands(res, shot, ms));
+    restartHandTracker = async () => {
+      handTracker?.close();
+      isEngineLost = false;
+      engineErrors = 0;
+      handTracker = await createHandTracker({
+        isWorkerAllowed: isWorkerWanted,
+        isRaceWanted: !isLight,
+        createLandmarker: (delegate, numHands) =>
+          V.HandLandmarker.createFromOptions(files, {
+            ...model(handModel, delegate),
+            ...(delegate === 'GPU' && { canvas: watchedCanvas() }),
+            ...handOptions,
+            numHands,
+          }),
+        video,
+        moduleBase: base,
+        modelUrl: model(handModel).baseOptions.modelAssetPath,
+        options: handOptions,
+      });
+      handTracker.onResult = (res, shot, ms) => runSafely('手', () => handleHands(res, shot, ms));
+    };
+    await restartHandTracker();
     markStage('顔のAIの読み込み');
     faceLandmarker = await V.FaceLandmarker.createFromOptions(
       files,
-      model('face_landmarker/face_landmarker'),
+      model('face_landmarker/face_landmarker', isLight ? 'CPU' : 'GPU'), // GPUの負担を減らす
     );
     // 体の認識は後から読み込む。失敗してもピアノは使える。軽い動作では載せない
     if (!isLight)
@@ -2732,7 +2793,7 @@ byId('go').onclick = async () => {
     startWizard();
     lastFrameAt = performance.now();
     setInterval(checkFrozen, 1000).unref?.();
-    video.requestVideoFrameCallback(handleVideoFrame);
+    startFrameLoop();
   } catch (e) {
     stage = '';
     saveStage();
