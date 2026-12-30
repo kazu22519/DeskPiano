@@ -166,7 +166,7 @@ src = src
   .replace(/await import\(/g, 'await _imp(')
   .replace('function playNote(note, strength) {', 'function playNote(note, strength) {__p(note);');
 src +=
-  ';return{shown(x,f){let b=null,d=1e9;for(const h of trackedHands){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}return b&&noteUnderFinger(b.id,f,b.lm[TIP_JOINTS[f]])},get up(){return upVector},get desk(){return deskPlane},get fk(){return focalRatio},get N(){return whiteNotes.length},get H(){return pixelToKey},get Hi(){return keyToPixel},homography,map:applyHomography,noteAt,errors:()=>lastError,ready:()=>!!pixelToKey&&!wizard&&!calibration}';
+  ';return{drawn(x,f){let b=null,d=1e9;for(const h of trackedHands){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}if(!b)return null;const p=b.lm[TIP_JOINTS[f]];return applyHomography(pixelToKey,p.x*canvas.width,p.y*canvas.height)},shown(x,f){let b=null,d=1e9;for(const h of trackedHands){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}return b&&noteUnderFinger(b.id,f,b.lm[TIP_JOINTS[f]])},get up(){return upVector},get desk(){return deskPlane},get fk(){return focalRatio},get N(){return whiteNotes.length},get H(){return pixelToKey},get Hi(){return keyToPixel},homography,map:applyHomography,noteAt,errors:()=>lastError,ready:()=>!!pixelToKey&&!wizard&&!calibration}';
 const AF = Object.getPrototypeOf(async function () {}).constructor;
 var api;
 api = await new AF(...Object.keys(stub), '_imp', '__p', src)(...Object.values(stub), null, (m) =>
@@ -442,6 +442,7 @@ let ok = 0,
   wrong = 0,
   extra = 0,
   delay = [],
+  underHits = 0,
   black = 0;
 const N = 200;
 for (let i = 0; i < N; i++) {
@@ -455,7 +456,11 @@ for (let i = 0; i < N; i++) {
   wob.forEach((w) => {
     w[1] += reach;
   });
-  await wait(E.FAST ? 60 : 300);
+  const drawn = [];
+  await wait(E.FAST ? 60 : 300, () => {
+    const q = api.drawn(pix(cam(...joints(h)[0]))[0] / 640, f);
+    if (q) drawn.push(q);
+  });
   const tip = pix(cam(...joints(h)[4 + 4 * f]));
   // 使う人が見ている鍵(画面の表示)を正解にする
   const want =
@@ -463,8 +468,15 @@ for (let i = 0; i < N; i++) {
     n = played.length,
     t0 = now;
   if ([61, 63, 66, 68, 70].includes(want)) black++;
+  // 画面で指先の真下に見える鍵。光る鍵とは独立に確かめる。映像の外の指先は、アプリが描いた位置で見る
+  const middle = (k) => drawn.map((q) => q[k]).sort((a, b) => a - b)[drawn.length >> 1];
+  const under =
+    tip[1] < 474 || !drawn.length
+      ? api.noteAt(...api.map(api.H, ...tip))
+      : api.noteAt(middle(0), Math.min(0.3, middle(1)));
   await tap(h, f);
   const got = played.slice(n);
+  if (got.length) underHits += got[0].m === under;
   if (!got.length) miss++;
   else if (got[0].m === want) {
     ok++;
@@ -573,6 +585,7 @@ console.log(
     air,
     blackAtRest: black / N,
     ghostPerMin: played.length - n,
+    underRate: +(underHits / Math.max(1, N - miss)).toFixed(3),
     delayMs: Math.round(delay[delay.length >> 1]),
     sens: els.sens.value,
   }),

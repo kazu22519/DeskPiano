@@ -83,6 +83,7 @@ const isInFrame = (p) => p.x > 0.015 && p.x < 0.985 && p.y > 0.02 && p.y < 0.965
 const isHandMeasurable = (lm) => hasEnoughJoints(lm);
 // 指先・第一関節・第二関節の上下の動きの比。ぶれを減らすため、重みつきで1つにまとめる
 const JOINT_GAINS = [1, 0.67, 0.37];
+const JITTER_MARGIN = 3; // 揺れの何倍を超えたら打鍵とみなすか。大きくすると誤発音は減り、鳴り逃しが増える
 const PALM_JOINTS = [5, 9, 13, 17];
 // 直前の打鍵の深さに対し、何割より浅い動きを「つられ・跳ね返り」とみなすか。
 // 小指で打つと薬指は平均64%(標準偏差29%)つられるので、この組だけ厳しくする(docs/RESEARCH.md)
@@ -92,6 +93,7 @@ const echoRatio = (from, to) => {
   if (from === to) return 0.5;
   return from === LITTLE_FINGER && to === RING_FINGER ? 0.93 : 0.75;
 };
+let viewShift = {}; // 手と指ごとの、立体の位置と画面での位置の差(鍵の数)
 function detectStrikes(lm, hand, t, seen) {
   const P = lm.map((p) => [p.x * canvas.width, p.y * canvas.height]);
   const now = Math.max(
@@ -107,7 +109,7 @@ function detectStrikes(lm, hand, t, seen) {
         size: now,
         lock: 0,
         w: P[0],
-        fingers: TIP_JOINTS.map(() => ({ voice: null, low: 0, drop: 0, cand: null, key: null })),
+        fingers: TIP_JOINTS.map(() => ({ voice: null, low: 0, drop: 0, cand: null, shown: null })),
       }),
     );
   seen.add(hand);
@@ -132,6 +134,7 @@ function detectStrikes(lm, hand, t, seen) {
   });
   // 基準は付け根1点でなく掌の4点。その指の付け根とのずれは、手の傾きに合わせてゆっくり追う
   const palm = (project) => PALM_JOINTS.reduce((sum, j) => sum + project(P[j]), 0) / 4;
+  const roughness = []; // 使える関節が少ない指ほど大きい。0なら測れていない
   const y = TIP_JOINTS.map((i, f) => {
     const [a, b] = pressDirection(P[i]);
     const dotDown = (p) => (p[0] * a + p[1] * b) / S.size;
@@ -147,34 +150,42 @@ function detectStrikes(lm, hand, t, seen) {
       sum += gain * (dotDown(P[i - k]) - base);
       weight += gain * gain;
     });
+    roughness[f] = weight ? 1 / Math.sqrt(weight) : 0;
     return weight ? sum / weight : 0;
   });
+  // 手の動きは、ぶれやすい手首1点でなく掌の5点の平均で見る
+  const palmAt = [0, 1].map((k) => [0, ...PALM_JOINTS].reduce((sum, j) => sum + P[j][k], 0) / 5);
   const z = fingertipHeights(lm);
   const level = z && (z.palm + median(z.slice(1))) / 2;
-  S.hist.push({ t, y, level, w: P[0], tip: TIP_JOINTS.map((i) => P[i]) });
+  S.hist.push({ t, y, level, w: palmAt, tip: TIP_JOINTS.map((i) => P[i]) });
   while (t - S.hist[0].t > Math.max(260, averageFrameMs * 5.5)) S.hist.shift();
   const h = S.hist;
   const n = h.length;
   if (n < 3) return;
   const old = h.find((q) => t - q.t <= 110);
-  const slide = Math.hypot(P[0][0] - old.w[0], P[0][1] - old.w[1]) / S.size;
+  const slide = Math.hypot(palmAt[0] - old.w[0], palmAt[1] - old.w[1]) / S.size;
   const calm = slide < 0.16;
   // 各指が直近の一番高い所からどれだけ下りたか。手全体の動きは他の指の中央値で引く
   const drop = y.map((_, f) => {
     let top = 0;
     for (let i = 1; i < n; i++) if (h[i].y[f] < h[top].y[f]) top = i;
     const d = h[n - 1].y.map((v, j) => v - h[top].y[j]);
-    return d[f] - Math.max(0, median(d.filter((_, j) => j !== f)));
+    const others = d.filter((_, j) => j !== f && roughness[j]);
+    return d[f] - Math.max(0, others.length ? median(others) : 0);
   });
   const speed = y.map((v, f) => (v - h[n - 2].y[f]) / Math.max(0.008, (t - h[n - 2].t) / 1000));
   // 揺れの大きさ: どの指にも共通する細かい上下(打鍵は1本だけなので中央値には出ない)
-  if (n > 2) {
-    const j = median(y.map((v, f) => Math.abs(h[n - 2].y[f] - (v + h[n - 3].y[f]) / 2)));
+  const wobble = y
+    .map((v, f) => roughness[f] && Math.abs(h[n - 2].y[f] - (v + h[n - 3].y[f]) / 2) / roughness[f])
+    .filter((_, f) => roughness[f]);
+  if (wobble.length > 1) {
+    const j = median(wobble);
     S.jit = S.jit === undefined ? j : S.jit + (j - S.jit) * 0.08;
   }
   const inside = S.use.map((k) => k < 3);
   const seenTips = hasEnoughJoints(lm) ? inside.filter(Boolean).length : 0;
-  const need = Math.max(strikeThreshold(), (S.jit ?? 0) * 3);
+  const needOf = (f) =>
+    Math.max(strikeThreshold(), (S.jit ?? 0) * JITTER_MARGIN * (roughness[f] || 1));
   const hits = [];
   if (calibration) {
     const m = Math.max(...drop.slice(1));
@@ -194,6 +205,12 @@ function detectStrikes(lm, hand, t, seen) {
   }
   const k3 = S.use.some(Boolean) ? keyPositionsFrom3d(lm) : null;
   S.fingers.forEach((s, f) => {
+    const need = needOf(f);
+    // 打つ前に上げた指は、浅い角度では別の鍵の上に見える。いつもの高さから上げている間は鍵を変えない
+    if (!calm || s.rest === undefined) s.rest = y[f];
+    else s.rest += (y[f] - s.rest) * (y[f] > s.rest ? 0.3 : 0.04);
+    const isRaised = y[f] < s.rest - need * 0.5;
+    const isResting = !isRaised && (drop[f] < need * 0.6 || !!s.voice);
     let [u, w] = applyHomography(pixelToKey, ...P[TIP_JOINTS[f]]);
     s.at = null;
     s.uw = [u, w];
@@ -201,7 +218,7 @@ function detectStrikes(lm, hand, t, seen) {
     if (!calm) s.steady = null;
     else if (!S.use[f]) {
       s.steady ??= { u, w, count: 0 };
-      if (drop[f] < need * 0.6 || s.voice) {
+      if (isResting) {
         const rate = Math.max(0.08, 1 / ++s.steady.count);
         s.steady.u += (u - s.steady.u) * rate;
       }
@@ -210,17 +227,29 @@ function detectStrikes(lm, hand, t, seen) {
       s.uw = [s.steady.u, w];
     }
     if (S.use[f]) {
-      if (k3) u = k3[f][0];
-      if (!calm) s.pu = undefined;
-      else if (s.pu === undefined) {
+      if (k3) {
+        // 立体の位置は安定しているが、机の傾きの推定がずれると、画面で指の下に見える鍵とずれる。
+        // 画面での位置との差をゆっくり平均して足す
+        const slot = (viewShift[handSide(lm) * 5 + f] ??= { sum: 0, count: 0 });
+        if (isResting && Math.abs(u - k3[f][0]) < 4)
+          slot.sum += (u - k3[f][0] - slot.sum) * Math.max(0.03, 1 / ++slot.count);
+        u = k3[f][0] + slot.sum;
+      }
+      if (s.pu === undefined) {
         s.pu = u;
         s.pn = 1;
-      } else s.pu += (u - s.pu) * Math.max(0.12, 1 / ++s.pn);
+      } else if (!calm) {
+        s.pu += (u - s.pu) * 0.4;
+        s.pn = 2;
+      } else if (isResting) s.pu += (u - s.pu) * Math.max(0.08, 1 / ++s.pn);
       u = s.pu ?? u;
       w = 0.2;
       s.at = [u, w];
       s.uw = s.at; // 奥行きは分からないので白鍵として扱う
     }
+    // 打鍵で下りている間は、見えている鍵を変えない
+    if (!calm || isResting || s.shown == null)
+      s.shown = stickToKey(s.shown, ...s.uw, calm ? 0.14 : 0);
     if (s.voice?.done) s.voice = null; // 音が消えたら、指を置いたままでも鍵を戻す
     if (s.voice) {
       if (y[f] < s.low - Math.max(0.05, s.drop * 0.45) || noteAt(u, w) === null) {
@@ -289,12 +318,13 @@ function detectStrikes(lm, hand, t, seen) {
       if (
         contactPlane
           ? !(s.cand.z.length && median(s.cand.z) <= contactTolerance())
-          : drop[f] < need * 1.6
+          : drop[f] < needOf(f) * 1.6
       )
         continue; // 机から明らかに浮いている
       if (octaveAlignment) recordAlignmentTap(u, t);
       else {
-        const m = chooseStableKey(s, u, w);
+        // 使う人は画面で光っている鍵を狙うので、はっきり外れない限りその鍵を鳴らす
+        const m = stickToKey(s.shown, u, w, 0.6);
         if (m !== null) {
           exam?.log.push({ t, side: examSide(hand), f, m });
           if (!isChordMode)
@@ -304,7 +334,7 @@ function detectStrikes(lm, hand, t, seen) {
                 o.voice = null;
               }
             }); // 単音では前の音を止める
-          s.voice = playNote(m, Math.min(1, Math.max(0, (s.cand.drop / need - 1) / 2.5)));
+          s.voice = playNote(m, Math.min(1, Math.max(0, (s.cand.drop / needOf(f) - 1) / 2.5)));
           s.low = y[f];
           s.drop = drop[f];
         }
@@ -315,18 +345,17 @@ function detectStrikes(lm, hand, t, seen) {
     if (S.lock === t) S.fingers.forEach((s) => (s.cand = null));
   }
 }
-// 鍵の境目では、その指が直前に鳴らした鍵を優先する
-function chooseStableKey(s, u, w) {
+// 鍵の境目では、今の鍵からはっきり外れるまで変えない。slack=はみ出しを許す幅(鍵の幅に対する割合)
+function stickToKey(current, u, w, slack) {
   const m = noteAt(u, w);
-  if (m !== s.key && s.key !== null)
-    for (const [du, dw] of [
-      [0.14, 0],
-      [-0.14, 0],
-      [0, 0.06],
-      [0, -0.06],
-    ])
-      if (noteAt(u + du, w + dw) === s.key) return s.key;
-  return (s.key = m);
+  if (m === current || current == null || !slack) return m;
+  const isNear = [
+    [slack, 0],
+    [-slack, 0],
+    [0, 0.06],
+    [0, -0.06],
+  ].some(([du, dw]) => noteAt(u + du, w + dw) === current);
+  return isNear ? current : m;
 }
 
 // 顔が画面で逆さまなら、1回だけ上下を反転する。手で反転したら以後は触らない
@@ -481,8 +510,11 @@ function drawScene(res) {
   if (pixelToKey)
     res?.landmarks.forEach((lm) =>
       TIP_JOINTS.forEach((i, f) => {
-        const p = [lm[i].x * canvas.width, lm[i].y * canvas.height];
         const q = fingerKeyPosition(lm.id, f, lm[i]);
+        // 映像の外の指先は揺れが大きいので、判定に使う位置へ点を描く。点の下の鍵が鳴る
+        const p = lm[i].fixed
+          ? applyHomography(keyToPixel, ...q)
+          : [lm[i].x * canvas.width, lm[i].y * canvas.height];
         ctx.fillStyle = noteAt(...q) === null ? '#888' : '#3ddc84';
         ctx.beginPath();
         ctx.arc(...(front ? keyToFlatView(...q) : toCurrentView(p)), canvas.width * 0.01, 0, 7);
@@ -820,7 +852,8 @@ function repairCroppedJoints(lm) {
 const fingerKeyPosition = (id, f, p) =>
   handStates.get(id)?.fingers[f]?.uw ??
   applyHomography(pixelToKey, p.x * canvas.width, p.y * canvas.height);
-const noteUnderFinger = (id, f, p) => noteAt(...fingerKeyPosition(id, f, p));
+const noteUnderFinger = (id, f, p) =>
+  handStates.get(id)?.fingers[f]?.shown ?? noteAt(...fingerKeyPosition(id, f, p));
 // 切れた指先は、机との交点(すれすれの視線では大きく揺れる)ではなく立体の位置で鍵を決める
 function keyPositionsFrom3d(lm) {
   const K = deskPlane?.key;
@@ -918,6 +951,7 @@ function solveDeskPlane(log, n0) {
 let lastDeskLog = null;
 const userAdjustment = { tilt: 0, turn: 0, size: 100, mx: 0, my: 0 };
 function placeKeyboardOnDesk(log) {
+  viewShift = {};
   if (!deskScan?.n) return false;
   lastDeskLog = log;
   const T = userAdjustment.tilt / 57.3;
@@ -1730,7 +1764,7 @@ function stepExam(lms, t) {
     .filter(([, b]) => b[0] < b[1])
     .map(([k, b]) => `${k}${b[0]}/${b[1]}`)
     .join(' ');
-  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${weak ? '　苦手：' + weak : ''}　版24 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${weak ? '　苦手：' + weak : ''}　版25 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
   exam = null;
   speak(score + '点です');
 }
@@ -2066,7 +2100,7 @@ function handleHands(res, shot, ms) {
   const playing = [];
   handStates.forEach((h) => h.fingers.forEach((f) => f.voice && playing.push(name(f.voice.note))));
   byId('res').textContent =
-    `版24${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
+    `版25${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
       lms
         .map((lm) =>
           (fingertipHeights(lm) ?? [])
@@ -2094,7 +2128,7 @@ function handleHands(res, shot, ms) {
             ? 'ペダル中'
             : upVector && upVector[2] > 0.45
               ? `スマホが${Math.round(Math.asin(upVector[2]) * 57.3)}°上向きで、指が映りません（25°以下で弾けます）`
-              : fallbackReason || (isTapMeasured ? '弾けます（版24）' : TAP_FAILED_NOTE);
+              : fallbackReason || (isTapMeasured ? '弾けます（版25）' : TAP_FAILED_NOTE);
 }
 // 途中で問題が起きても映像と案内を止めない
 let lastError = '';
