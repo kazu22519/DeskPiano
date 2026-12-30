@@ -84,6 +84,9 @@ const isHandMeasurable = (lm) => hasEnoughJoints(lm);
 // 指先・第一関節・第二関節の上下の動きの比。ぶれを減らすため、重みつきで1つにまとめる
 const JOINT_GAINS = [1, 0.67, 0.37];
 const JITTER_MARGIN = 3; // 揺れの何倍を超えたら打鍵とみなすか。大きくすると誤発音は減り、鳴り逃しが増える
+// 上げてから下ろすまでの動きの量(しきい値×ms)がこれ以上なら、確かな打鍵とみなして深さの条件をゆるめる
+const FULL_STROKE = 200;
+const FULL_STROKE_EASE = 0.7;
 const PALM_JOINTS = [5, 9, 13, 17];
 // 直前の打鍵の深さに対し、何割より浅い動きを「つられ・跳ね返り」とみなすか。
 // 小指で打つと薬指は平均64%(標準偏差29%)つられるので、この組だけ厳しくする(docs/RESEARCH.md)
@@ -157,14 +160,21 @@ function detectStrikes(lm, hand, t, seen) {
   const palmAt = [0, 1].map((k) => [0, ...PALM_JOINTS].reduce((sum, j) => sum + P[j][k], 0) / 5);
   const z = fingertipHeights(lm);
   const level = z && (z.palm + median(z.slice(1))) / 2;
+  // 止まっている掌の高さは変わらないので、長めに集めて奥行きの揺れを減らす
+  S.levels ??= [];
+  if (level != null) S.levels.push({ t, level, tips: median(z.slice(1)), palm: z.palm });
+  while (S.levels.length && t - S.levels[0].t > 800) S.levels.shift();
   S.hist.push({ t, y, level, w: palmAt, tip: TIP_JOINTS.map((i) => P[i]) });
   while (t - S.hist[0].t > Math.max(260, averageFrameMs * 5.5)) S.hist.shift();
   const h = S.hist;
   const n = h.length;
   if (n < 3) return;
   const old = h.find((q) => t - q.t <= 110);
+  // 手を動かしたら、古い高さは使わない
   const slide = Math.hypot(palmAt[0] - old.w[0], palmAt[1] - old.w[1]) / S.size;
   const calm = slide < 0.16;
+  const meanLevel = (k) => S.levels.reduce((sum, q) => sum + q[k], 0) / S.levels.length;
+  if (!calm) S.levels = S.levels.filter((q) => t - q.t <= 260);
   // 各指が直近の一番高い所からどれだけ下りたか。手全体の動きは他の指の中央値で引く
   const drop = y.map((_, f) => {
     let top = 0;
@@ -267,7 +277,19 @@ function detectStrikes(lm, hand, t, seen) {
         ? S.last.drop * echoRatio(S.last.f, f) * (1 - Math.max(0, since - 300) / 150)
         : 0;
     const min = Math.max(f ? need : need * 1.4, echo);
-    if (!inside[f] || seenTips < 3 || !calm || drop[f] < min || t - (s.freed ?? -1e9) < 60) {
+    // 上げてから下ろすまでの動き全体の量(高さ×時間)。1コマの跳ねは小さく、本物の打鍵は大きい
+    let area = 0;
+    for (let i = 1; i < n; i++)
+      area += Math.max(0, s.rest - h[i].y[f]) * Math.min(120, h[i].t - h[i - 1].t);
+    const isFull = area > min * FULL_STROKE;
+    const ratio = isFull ? FULL_STROKE_EASE : 1;
+    if (
+      !inside[f] ||
+      seenTips < 3 ||
+      !calm ||
+      drop[f] < min * ratio ||
+      t - (s.freed ?? -1e9) < 60
+    ) {
       s.cand = null;
       return;
     }
@@ -277,9 +299,7 @@ function detectStrikes(lm, hand, t, seen) {
     if (speed[f] < Math.max(0.35, s.cand.peak * 0.45)) {
       s.cand.pos.push(P[TIP_JOINTS[f]]);
       if (z) {
-        // 手全体の高さは打鍵の間ほとんど変わらないので、直近を平均して奥行きのぶれを減らす
-        const lv = h.map((q) => q.level).filter((q) => q != null);
-        s.cand.z.push(z[f] - level + lv.reduce((a, b) => a + b, 0) / lv.length);
+        s.cand.z.push(z[f] - level + meanLevel('level'));
       }
     } // 止まってからの位置だけで鍵を決める
     if (
@@ -294,8 +314,13 @@ function detectStrikes(lm, hand, t, seen) {
     if (calibration) {
       const x = hits.find((x) => drop[x.f] >= best * 0.999);
       if (x) {
-        if (x.s.cand.z.length)
+        if (x.s.cand.z.length) {
           ((calibration.z ??= {})[handSide(lm) * 5 + x.f] ??= []).push(median(x.s.cand.z));
+          ((calibration.hover ??= {})[handSide(lm)] ??= []).push([
+            meanLevel('tips'),
+            meanLevel('palm'),
+          ]);
+        }
         S.lock = t;
         S.fingers.forEach((s) => (s.cand = null));
       }
@@ -317,7 +342,8 @@ function detectStrikes(lm, hand, t, seen) {
       const u = !s.at && s.steady?.count > 3 ? s.steady.u : landedU;
       if (
         contactPlane
-          ? !(s.cand.z.length && median(s.cand.z) <= contactTolerance())
+          ? !(s.cand.z.length && median(s.cand.z) <= contactTolerance()) ||
+            isFloating(contactProfile?.hover?.[handSide(lm)], meanLevel('tips'), meanLevel('palm'))
           : drop[f] < needOf(f) * 1.6
       )
         continue; // 机から明らかに浮いている
@@ -881,9 +907,14 @@ const fingertipHeights = (lm) => {
   return tips;
 };
 const contactTolerance = () => contactProfile?.tol ?? contactPlane?.tol ?? 0;
+// 手ごと机から浮いているか。ほかの指だけを上げて弾く人を止めないよう、指先と掌の両方が高い時だけ
+const FLOATING_MM = 14;
+const isFloating = (usual, tips, palm) =>
+  !!usual && tips > usual.tips + FLOATING_MM && palm > usual.palm + FLOATING_MM;
 // 「叩き方」の手順で机に当たった瞬間の高さから、指ごとの0点と許す幅を決める
-function learnContact(z) {
+function learnContact(z, hoverLog) {
   const zero = {};
+  const shift = {};
   const res = [];
   for (let k = 0; k < 10; k++) {
     const a = z[k] ?? [];
@@ -891,11 +922,22 @@ function learnContact(z) {
     if (a.length >= 3) {
       const m = median(a);
       zero[k] += m;
+      shift[k] = m;
       a.forEach((v) => res.push(Math.abs(v - m)));
     }
   }
   if (res.length < 8) return null;
-  return { zero, tol: Math.min(16, Math.max(10, median(res) * 3 + 4)) };
+  // 弾いている時の手全体の高さ。0点を動かしたぶんも合わせておく
+  const hover = {};
+  for (const side of [0, 1]) {
+    const moved = [1, 2, 3, 4].map((f) => shift[side * 5 + f] ?? 0);
+    if (hoverLog[side]?.length >= 3)
+      hover[side] = {
+        tips: median(hoverLog[side].map((q) => q[0])) - median(moved),
+        palm: median(hoverLog[side].map((q) => q[1])),
+      };
+  }
+  return { zero, hover, tol: Math.min(16, Math.max(10, median(res) * 3 + 4)) };
 }
 // 画面の点 → 机の面の上のmm座標
 function pixelToDesk(D, x, y) {
@@ -1320,7 +1362,7 @@ function stepCalibration(t) {
       ? `3/3 指を1本ずつ、いつもの強さで叩いて（あと${Math.ceil(TAP_SECONDS - elapsed)}秒）`
       : `3/3 もう少し叩いて（${calibration.taps.length}/${MIN_TAPS}回、あと${left}秒）`;
   }
-  if (contactPlane) contactProfile = learnContact(calibration.z ?? {});
+  if (contactPlane) contactProfile = learnContact(calibration.z ?? {}, calibration.hover ?? {});
   const peak = enough ? median(calibration.taps) : 0;
   isTapMeasured = peak > calibration.noise * 1.6;
   if (isTapMeasured) {
@@ -1764,7 +1806,7 @@ function stepExam(lms, t) {
     .filter(([, b]) => b[0] < b[1])
     .map(([k, b]) => `${k}${b[0]}/${b[1]}`)
     .join(' ');
-  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${weak ? '　苦手：' + weak : ''}　版25 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${weak ? '　苦手：' + weak : ''}　版26 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
   exam = null;
   speak(score + '点です');
 }
@@ -2100,7 +2142,7 @@ function handleHands(res, shot, ms) {
   const playing = [];
   handStates.forEach((h) => h.fingers.forEach((f) => f.voice && playing.push(name(f.voice.note))));
   byId('res').textContent =
-    `版25${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
+    `版26${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
       lms
         .map((lm) =>
           (fingertipHeights(lm) ?? [])
@@ -2128,7 +2170,7 @@ function handleHands(res, shot, ms) {
             ? 'ペダル中'
             : upVector && upVector[2] > 0.45
               ? `スマホが${Math.round(Math.asin(upVector[2]) * 57.3)}°上向きで、指が映りません（25°以下で弾けます）`
-              : fallbackReason || (isTapMeasured ? '弾けます（版25）' : TAP_FAILED_NOTE);
+              : fallbackReason || (isTapMeasured ? '弾けます（版26）' : TAP_FAILED_NOTE);
 }
 // 途中で問題が起きても映像と案内を止めない
 let lastError = '';
