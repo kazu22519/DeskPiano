@@ -456,7 +456,7 @@ for (let i = 0; i < N; i++) {
     w[0] = gs() * 1.5;
     w[1] = gs() * 1.5;
   });
-  const reach = E.BLACK ? (E.NOFACE ? 45 : -45) : 0;
+  const reach = E.BLACK ? 45 : 0; // 黒鍵は体から遠い側
   wob.forEach((w) => {
     w[1] += reach;
   });

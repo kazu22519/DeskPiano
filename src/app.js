@@ -391,7 +391,7 @@ function detectStrikes(lm, hand, t, seen) {
         // 使う人は画面で光っている鍵を狙うので、はっきり外れない限りその鍵を鳴らす
         const m = stickToKey(s.shown, u, w, 0.6);
         if (m !== null) {
-          exam?.log.push({ t, side: examSide(hand), f, m });
+          exam?.log.push({ t, side: examSide(hand), f, m, u });
           if (!isChordMode)
             S.fingers.forEach((o) => {
               if (o.voice) {
@@ -504,6 +504,78 @@ function updateViewZoom() {
   ctx.clearRect(0, 0, W, h);
   ctx.setTransform(viewZoom.k, 0, 0, viewZoom.k, viewZoom.x, viewZoom.y);
 }
+// 鍵盤を立体で描く。白鍵の上面は机の面に合わせ(指の触れる所と見た目をそろえる)、黒鍵は高くする。
+// カメラが低いので、本物の厚みだと黒鍵が白鍵を隠す。厚みだけ薄くしてある
+const BLACK_KEY_HEIGHT_MM = 7;
+const WHITE_KEY_BODY_MM = 5;
+const KEY_TRAVEL_MM = 4;
+function drawSolidKeyboard(on, over) {
+  const D = { ...deskPlane, d: deskPlane.key.floor };
+  const { first, w, y0, rev } = deskPlane.key;
+  const at = (u, b, height) =>
+    deskToCamera(D, first + u * w, rev ? y0 + 150 * (1 - b) : y0 + 150 * b).map(
+      (v, i) => v + D.n[i] * height,
+    );
+  const face = (corners, color) => {
+    if (corners.some((p) => p[2] < 15)) return;
+    // カメラに背を向けた面は描かない
+    const [a, b, , d] = corners;
+    const side = [0, 1, 2].map((i) => b[i] - a[i]);
+    const up = [0, 1, 2].map((i) => d[i] - a[i]);
+    const normal = [
+      side[1] * up[2] - side[2] * up[1],
+      side[2] * up[0] - side[0] * up[2],
+      side[0] * up[1] - side[1] * up[0],
+    ];
+    if (dot(normal, a) * (rev ? -1 : 1) >= 0) return;
+    ctx.beginPath();
+    corners.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](...toScreen(projectToPixel(p))));
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.stroke();
+  };
+  const box = (u0, u1, b0, b1, low, high, colors) => {
+    const [A, B, C, E] = [
+      [u0, b0],
+      [u1, b0],
+      [u1, b1],
+      [u0, b1],
+    ].map(([u, b]) => [at(u, b, low), at(u, b, high)]);
+    face([C[0], E[0], E[1], C[1]], colors.end);
+    face([A[0], B[0], B[1], A[1]], colors.end);
+    face([E[0], A[0], A[1], E[1]], colors.side);
+    face([B[0], C[0], C[1], B[1]], colors.side);
+    face([A[1], B[1], C[1], E[1]], colors.top);
+  };
+  const back = deskPlane.deep;
+  const pressed = (m) => `rgba(0,120,255,${0.35 + 0.6 * on.get(m)})`;
+  const byDistance = (list) => list.sort((a, b) => at(b[0], 0.5, 0)[2] - at(a[0], 0.5, 0)[2]);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(0,0,0,.55)';
+  byDistance(whiteNotes.map((m, i) => [i, m])).forEach(([i, m]) => {
+    const top = on.has(m)
+      ? pressed(m)
+      : over.has(m)
+        ? 'rgba(190,220,255,.6)'
+        : 'rgba(255,255,255,.5)';
+    const sink = on.has(m) ? KEY_TRAVEL_MM : 0;
+    box(i + 0.02, i + 0.98, 0, back, -WHITE_KEY_BODY_MM, -sink, {
+      top,
+      side: 'rgba(150,150,155,.6)',
+      end: 'rgba(200,200,205,.7)',
+    });
+  });
+  if (back <= 0.37) return;
+  byDistance(Object.entries(blackNotes).map(([b, m]) => [+b, m])).forEach(([b, m]) => {
+    const height = BLACK_KEY_HEIGHT_MM - (on.has(m) ? KEY_TRAVEL_MM : 0);
+    box(b - 0.27, b + 0.27, 0.37, back, 0, height, {
+      top: on.has(m) ? pressed(m) : over.has(m) ? 'rgba(40,80,130,.9)' : 'rgba(35,35,40,.8)',
+      side: 'rgba(5,5,8,.92)',
+      end: 'rgba(75,75,84,.85)',
+    });
+  });
+}
 function drawScene(res) {
   const front = viewStyle && pixelToKey;
   updateViewZoom();
@@ -528,7 +600,7 @@ function drawScene(res) {
     );
     const top = deskPlane?.deep ?? 1;
     const key = (x0, x1, w0, fill, m) => {
-      if (!front && w0 >= top) return;
+      if (isSolid || (!front && w0 >= top)) return;
       const w1 = front ? 1 : top;
       ctx.beginPath();
       [q(x0, w0), q(x1, w0), q(x1, w1), q(x0, w1)].forEach((p, i) =>
@@ -547,6 +619,8 @@ function drawScene(res) {
       }
       ctx.stroke();
     };
+    const isSolid = !front && deskPlane?.key;
+    if (isSolid) drawSolidKeyboard(on, over);
     ctx.strokeStyle = viewStyle === 2 ? '#ef9f27' : 'rgba(0,0,0,.6)';
     whiteNotes.forEach((m, i) =>
       key(
@@ -678,9 +752,9 @@ function placeWhenHandsRest(list, t) {
 let lastPlacementLog = null;
 let is3dMode = true;
 let fallbackReason = '';
-// 黒鍵を画面の上側に置く(keyTop=falseなら下側)。映像の上下に合わせて、机の上での向きを決める
-let isBlackKeysOnTop = true;
-const isKeyboardReversed = () => (isBlackKeysOnTop ? !isFlipped : isFlipped); // true: 黒鍵が弾く人の体側
+// 本物のピアノと同じく、黒鍵は弾く人から遠い側(スマホ側)。画面の上下反転には左右されない
+let isLikeRealPiano = true;
+const isKeyboardReversed = () => !isLikeRealPiano; // true: 黒鍵が弾く人の体側
 function replaceKeyboard() {
   // 上下を変えたら、同じ手の位置で置き直す
   if (!pixelToKey || !lastPlacementLog) return;
@@ -1133,7 +1207,7 @@ function placeKeyboardOnDesk(log) {
   }
   const noise = median(hs.map((q) => Math.abs(d - q.h - D.zero[q.k])));
   D.tol = Math.min(26, Math.max(14, noise * 5));
-  D.key = { first, w, y0 };
+  D.key = { first, w, y0, rev, floor: low.d };
   cornerPixels = floorQuad;
   deskPlane = contactPlane = D;
   tiltedSince = null;
@@ -1544,7 +1618,7 @@ function forcePlacement() {
   const x = median(tip.map((q) => q[0]));
   const y = median(tip.map((q) => q[1]));
   const w = canvas.width * 0.36;
-  const up_ = isBlackKeysOnTop ? 1 : -1;
+  const up_ = isKeyboardReversed() !== isFlipped ? 1 : -1;
   const d = canvas.height * 0.2;
   cornerPixels = [
     [x - w, y + up_ * d * 0.3],
@@ -1806,6 +1880,7 @@ function stepExam(lms, t) {
       }
       const p = who?.lm[TIP_JOINTS[f]];
       E.q = { h: E.hands === 2 ? h : 0, f, key: p ? noteUnderFinger(who.id, f, p) : null, t };
+      E.q.u = p ? fingerKeyPosition(who.id, f, p)[0] : null;
       E.log = [];
     }
     const q = E.q;
@@ -1829,6 +1904,16 @@ function stepExam(lms, t) {
     E.log.forEach((e) => {
       if (e !== skip) E.kind[e.side !== q.h ? 2 : e.f === q.f ? 0 : 1]++;
     });
+    const hit = good ?? L[0];
+    if (!hit || !good || (q.key !== null && good.m !== q.key)) {
+      const who = (side, f) => (E.hands === 2 ? (side ? '左' : '右') : '') + FINGER_NAMES[f][0];
+      (E.notes ??= []).push(
+        who(q.h, q.f) +
+          (hit
+            ? `→${who(hit.side, hit.f)}${q.u === null ? '' : `(${(hit.u - q.u).toFixed(1)}鍵)`}`
+            : '→なし'),
+      );
+    }
     E.q = null;
     E.t = t;
     if (++E.i >= E.list.length) {
@@ -1841,11 +1926,7 @@ function stepExam(lms, t) {
   E.ghost = E.log.length;
   const n = E.list.length;
   const score = Math.round((100 * E.right) / (n + E.extra + E.ghost));
-  const weak = Object.entries(E.by)
-    .filter(([, b]) => b[0] < b[1])
-    .map(([k, b]) => `${k}${b[0]}/${b[1]}`)
-    .join(' ');
-  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${weak ? '　苦手：' + weak : ''}　版28 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版29 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
   exam = null;
   speak(score + '点です');
 }
@@ -2189,7 +2270,7 @@ function handleHands(res, shot, ms) {
   const playing = [];
   handStates.forEach((h) => h.fingers.forEach((f) => f.voice && playing.push(name(f.voice.note))));
   byId('res').textContent =
-    `版28${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
+    `版29${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
       lms
         .map((lm) =>
           (fingertipHeights(lm) ?? [])
@@ -2217,7 +2298,7 @@ function handleHands(res, shot, ms) {
             ? 'ペダル中'
             : upVector && upVector[2] > 0.45
               ? `スマホが${Math.round(Math.asin(upVector[2]) * 57.3)}°上向きで、指が映りません（25°以下で弾けます）`
-              : fallbackReason || (isTapMeasured ? '弾けます（版28）' : TAP_FAILED_NOTE);
+              : fallbackReason || (isTapMeasured ? '弾けます（版29）' : TAP_FAILED_NOTE);
 }
 // 途中で問題が起きても映像と案内を止めない
 let lastError = '';
@@ -2437,7 +2518,7 @@ try {
     isLight = true;
     localStorage.setItem('light', '1');
     localStorage.removeItem('worker');
-    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版28）`;
+    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版29）`;
   }
 } catch {}
 byId('lit').textContent = `動作：${isLight ? '軽い' : 'ふつう'}`;
@@ -2471,14 +2552,14 @@ byId('flip').onclick = () => {
   replaceKeyboard();
 };
 byId('kfl').onclick = () => {
-  isBlackKeysOnTop = !isBlackKeysOnTop;
+  isLikeRealPiano = !isLikeRealPiano;
   try {
-    localStorage.setItem('keyTop', +isBlackKeysOnTop);
+    localStorage.setItem('realPiano', +isLikeRealPiano);
   } catch {}
   replaceKeyboard();
 };
 try {
-  isBlackKeysOnTop = localStorage.getItem('keyTop') !== '0';
+  isLikeRealPiano = localStorage.getItem('realPiano') !== '0';
 } catch {}
 function eventToPixel(e) {
   const r = canvas.getBoundingClientRect();
