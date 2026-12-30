@@ -28,6 +28,8 @@ function fadeOut(voice) {
 
 // ボタンを押した直後に呼ぶ(ブラウザは利用者の操作なしに音を出せない)
 export async function startAudio() {
+  // iPhoneの消音スイッチが入っていても鳴らす(対応している版だけ)
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
   audioContext = new AudioContext({ latencyHint: 'interactive' });
   await audioContext.resume();
   for (let note = LOWEST_NOTE; note <= HIGHEST_NOTE; note++) {
@@ -68,3 +70,7 @@ export function toggleSustain() {
 }
 
 export const isSustainOn = () => sustain;
+
+export function resumeAudio() {
+  if (audioContext && audioContext.state !== 'running') audioContext.resume().catch(() => {});
+}

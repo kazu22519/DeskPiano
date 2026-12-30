@@ -1,4 +1,11 @@
-import { isSustainOn, playNote, releaseVoice, startAudio, toggleSustain } from './audio.js';
+import {
+  isSustainOn,
+  playNote,
+  releaseVoice,
+  resumeAudio,
+  startAudio,
+  toggleSustain,
+} from './audio.js';
 import {
   applyHomography,
   deskAxes,
@@ -141,7 +148,7 @@ function detectStrikes(lm, hand, t, seen) {
     return weight ? sum / weight : 0;
   });
   const z = fingertipHeights(lm);
-  const level = z && median(z.slice(1));
+  const level = z && (z.palm + median(z.slice(1))) / 2;
   S.hist.push({ t, y, level, w: P[0], tip: TIP_JOINTS.map((i) => P[i]) });
   while (t - S.hist[0].t > Math.max(260, averageFrameMs * 5.5)) S.hist.shift();
   const h = S.hist;
@@ -169,7 +176,10 @@ function detectStrikes(lm, hand, t, seen) {
   const hits = [];
   if (calibration) {
     const m = Math.max(...drop.slice(1));
-    if (calm) calibration.v.push(m);
+    if (calm) {
+      calibration.v.push(m);
+      if (calibration.step === 2) recordCalibrationTap(m);
+    }
     if (
       calibration.step === 2 &&
       calm &&
@@ -271,7 +281,7 @@ function detectStrikes(lm, hand, t, seen) {
       else {
         const m = chooseStableKey(s, u, w);
         if (m !== null) {
-          exam?.log.push({ t: performance.now(), hand, f, m });
+          exam?.log.push({ t, side: examSide(hand), f, m });
           if (!isChordMode)
             S.fingers.forEach((o) => {
               if (o.voice) {
@@ -339,9 +349,8 @@ function detectNod(lm, t) {
 // 表示は既定で鏡。上下・左右はボタンで切り替え
 let isChordMode = false;
 let isFlipped = true;
-let isMirrored = true;
 let viewStyle = 0;
-const toScreen = ([x, y]) => [isMirrored ? canvas.width - x : x, isFlipped ? canvas.height - y : y];
+const toScreen = ([x, y]) => [canvas.width - x, isFlipped ? canvas.height - y : y];
 const keyToFlatView = (u, w) =>
   viewStyle === 2
     ? [canvas.width * (0.08 + (0.84 * u) / whiteNotes.length), canvas.height * (0.62 - 0.4 * w)]
@@ -390,8 +399,8 @@ function drawScene(res) {
   const front = viewStyle && pixelToKey;
   updateViewZoom();
   ctx.save();
-  ctx.translate(isMirrored ? canvas.width : 0, isFlipped ? canvas.height : 0);
-  ctx.scale(isMirrored ? -1 : 1, isFlipped ? -1 : 1);
+  ctx.translate(canvas.width, isFlipped ? canvas.height : 0);
+  ctx.scale(-1, isFlipped ? -1 : 1);
   if (!front) ctx.drawImage(video, 0, 0);
   ctx.restore();
   ctx.lineWidth = 2;
@@ -488,14 +497,16 @@ function updateHomographies() {
 }
 // 1秒間の平均位置を使い、置いた指先が白鍵の真ん中に来るように鍵盤を合わせる
 // 一瞬の見失いや小さな揺れでは振り出しに戻さず、時間が来たら必ず先へ進む
+// 「ここに置く」を押した時刻。押した手が机に戻るまで、もう一方の手だけで決めない
+let replaceStartedAt = -Infinity;
 function placeWhenHandsRest(list, t) {
-  const waited = wizard ? t - wizard.t : 0;
+  const waited = t - (wizard ? wizard.t : replaceStartedAt);
   const rush = wizard && waited > 9000;
   if (!list.length) {
     if (restingHands && t - restingHands.seen > 1500) restingHands = null;
     return;
   }
-  if (wizard && list.length < 2 && waited < 6000 && !(restingHands?.tips.length > 1)) return; // 案内中は両手がそろうのを待つ
+  if (list.length < 2 && waited < 6000 && !(restingHands?.tips.length > 1)) return; // 両手がそろうのを待つ
   list = [...list].sort(
     (a, b) => toScreen([a[0].x * canvas.width, 0])[0] - toScreen([b[0].x * canvas.width, 0])[0],
   );
@@ -584,9 +595,10 @@ function placeKeyboard(L) {
     if (
       key > 0.2 &&
       key < 0.75 &&
-      (userAdjustment.mx ||
-        userAdjustment.my ||
-        (at[0] > 0 && at[0] < whiteNotes.length && at[1] > -0.4 && at[1] < 1)) &&
+      at[0] > 0 &&
+      at[0] < whiteNotes.length &&
+      at[1] > -0.4 &&
+      at[1] < 1 &&
       a[0] < b[0]
     ) {
       if (is3dMode) return;
@@ -676,6 +688,7 @@ const headTiltLog = [];
 let manualTilt = null;
 const upVectorFromDegrees = (deg) => [0, -Math.cos(deg / 57.3), Math.sin(deg / 57.3)];
 const EYE_HEIGHT_ABOVE_CAMERA_MM = 430; // 座った人の目の高さ − スマホのカメラの高さ(平均的な机と椅子, mm)
+let lastScanLog = null;
 function setManualTilt(deg) {
   manualTilt = deg;
   if (tiltSource === 'センサー') return;
@@ -687,18 +700,11 @@ function setManualTilt(deg) {
     upVector = upVectorFromDegrees(deg);
     tiltSource = '手入力';
   }
-  if (deskScan?.n && upVector) {
-    deskScan.n = upVector;
-    deskScan.d = median(
-      deskScan.log?.length
-        ? deskScan.log.flatMap((lm) => {
-            const p = fitHandToCamera(lm);
-            return p ? [8, 12, 16, 20].map((i) => -dot(upVector, p[i])) : [];
-          })
-        : [deskScan.d],
-    );
-    applyUserAdjustment();
-  }
+  // 面を測れずに2Dになっていても、滑らせた手の記録から計算し直す
+  if (!upVector || !lastScanLog || wizard) return;
+  deskScan = solveDeskPlane(lastScanLog, upVector);
+  if (deskScan) deskScan.log = lastScanLog;
+  replaceKeyboard();
 }
 // 目までの距離と画面内の位置から、カメラの上向き角を逆算する
 function estimateTiltFromBody() {
@@ -815,7 +821,7 @@ let contactProfile = null; // ground: 測った机の面(表示が2Dでも使う
 const fingertipHeights = (lm) => {
   const p = contactPlane && fitHandToCamera(lm);
   if (!p) return null;
-  return TIP_JOINTS.map((i, f) => {
+  const tips = TIP_JOINTS.map((i, f) => {
     const k = handSide(lm) * 5 + f;
     return (
       dot(contactPlane.n, p[i]) +
@@ -823,6 +829,9 @@ const fingertipHeights = (lm) => {
       (contactProfile?.zero[k] ?? contactPlane.zero[k] ?? 0)
     );
   });
+  // 指を動かしても変わらない掌の高さ。奥行きのぶれを時間でならす基準に使う
+  tips.palm = PALM_JOINTS.reduce((sum, j) => sum + dot(contactPlane.n, p[j]), 0) / 4;
+  return tips;
 };
 const contactTolerance = () => contactProfile?.tol ?? contactPlane?.tol ?? 0;
 // 「叩き方」の手順で机に当たった瞬間の高さから、指ごとの0点と許す幅を決める
@@ -839,7 +848,7 @@ function learnContact(z) {
     }
   }
   if (res.length < 8) return null;
-  return { zero, tol: Math.min(17, Math.max(11, median(res) * 3 + 5)) };
+  return { zero, tol: Math.min(16, Math.max(10, median(res) * 3 + 4)) };
 }
 // 画面の点 → 机の面の上のmm座標
 function pixelToDesk(D, x, y) {
@@ -1215,10 +1224,26 @@ function followBackground(hs) {
 }
 // キャリブレーション: 静止時のぶれと打鍵の速さを測り、感度を決める
 let calibration = null;
+const TAP_FAILED_NOTE = '叩き方を測れませんでした。設定の「キャリブ」でやり直せます';
+let isTapMeasured = false;
+const TAP_SECONDS = 20;
+const MAX_TAP_SECONDS = 40;
+const MIN_TAPS = 6;
+const newCalibration = (step, t) => ({ step, t, v: [], noise: 0, taps: [], tap: 0 });
+// 1回の打鍵ごとに、一番深く下りた量を1つ記録する(間をあけて叩いても測れる)
+function recordCalibrationTap(depth) {
+  const start = Math.max(0.08, calibration.noise * 1.6);
+  if (depth > start) calibration.tap = Math.max(calibration.tap, depth);
+  else if (calibration.tap && depth < start * 0.6) {
+    calibration.taps.push(calibration.tap);
+    calibration.tap = 0;
+  }
+}
 function startCalibration() {
   resetKeyboard();
   nodBaseline = null;
-  calibration = { step: 0, t: 0, v: [], noise: 0 };
+  contactProfile = null;
+  calibration = newCalibration(0, 0);
 }
 function stepCalibration(t) {
   const q = (a, r) => (a.length ? [...a].sort((x, y) => x - y)[(a.length * r) | 0] : 0);
@@ -1239,11 +1264,18 @@ function stepCalibration(t) {
     }
     return '2/3 手を置いたまま、動かさないで';
   }
-  if (t - calibration.t < 20000)
-    return `3/3 指を1本ずつ、いつもの強さで叩いて（あと${Math.ceil((20000 - t + calibration.t) / 1000)}秒）`;
+  const elapsed = (t - calibration.t) / 1000;
+  const enough = calibration.taps.length >= MIN_TAPS;
+  if (elapsed < TAP_SECONDS || (!enough && elapsed < MAX_TAP_SECONDS)) {
+    const left = Math.ceil((enough ? TAP_SECONDS : MAX_TAP_SECONDS) - elapsed);
+    return elapsed < TAP_SECONDS
+      ? `3/3 指を1本ずつ、いつもの強さで叩いて（あと${Math.ceil(TAP_SECONDS - elapsed)}秒）`
+      : `3/3 もう少し叩いて（${calibration.taps.length}/${MIN_TAPS}回、あと${left}秒）`;
+  }
   if (contactPlane) contactProfile = learnContact(calibration.z ?? {});
-  const peak = q(calibration.v, 0.9);
-  if (peak > calibration.noise * 1.6 && peak > 0.05) {
+  const peak = enough ? median(calibration.taps) : 0;
+  isTapMeasured = peak > calibration.noise * 1.6;
+  if (isTapMeasured) {
     // しきい値は「静止時のぶれ」と「普段の打鍵」の間に置く
     byId('sens').value = Math.min(
       3,
@@ -1253,7 +1285,7 @@ function stepCalibration(t) {
       localStorage.setItem('sens2', byId('sens').value);
     } catch {}
     statusNote = 'キャリブ完了';
-  } else statusNote = '打鍵を測れませんでした。もう一度キャリブしてください';
+  } else statusNote = TAP_FAILED_NOTE;
   calibration = null;
 }
 // 上から見た図の画面: 指先の位置に合わせて絵の手を動かす
@@ -1313,6 +1345,7 @@ function drawDiagramHands(res) {
 }
 // 音合わせ: 低いドと高いドを実際に叩いた位置へ、鍵盤の左右を合わせる
 let octaveAlignment = null;
+const WHITE_KEY_WIDTH_MM = 23.5;
 function recordAlignmentTap(u, t) {
   if (t - octaveAlignment.t < 700) return;
   octaveAlignment.t = t;
@@ -1324,14 +1357,16 @@ function recordAlignmentTap(u, t) {
     statusNote = '2つのドが近すぎます。もう一度音合わせしてください';
     return;
   }
-  const k = deskPlane ? 1 : (whiteNotes.length - 1) / (b - a);
-  const next = KEYBOARD_CORNERS.map(([x, y]) =>
-    applyHomography(
-      keyToPixel,
-      deskPlane ? (a + b) / 2 + x - whiteNotes.length / 2 : a + (x - 0.5) / k,
-      y,
-    ),
-  );
+  if (deskPlane) {
+    const shiftKeys = (a + b) / 2 - whiteNotes.length / 2;
+    userAdjustment.mx = limitShift(userAdjustment.mx + shiftKeys * WHITE_KEY_WIDTH_MM);
+    placeKeyboardOnDesk(lastDeskLog);
+    handStates.clear();
+    statusNote = '音合わせ完了';
+    return;
+  }
+  const k = (whiteNotes.length - 1) / (b - a);
+  const next = KEYBOARD_CORNERS.map(([x, y]) => applyHomography(keyToPixel, a + (x - 0.5) / k, y));
   cornerPixels = next;
   updateHomographies();
   statusNote = '音合わせ完了';
@@ -1447,7 +1482,9 @@ function speak(text) {
   u.lang = 'ja-JP';
   speechSynthesis.speak(u);
 }
+const clearShift = () => Object.assign(userAdjustment, { mx: 0, my: 0 });
 function startWizard() {
+  clearShift();
   setHands(2);
   resetKeyboard();
   statusNote = '';
@@ -1652,6 +1689,11 @@ function startExam() {
 // 弾く人の右手は、内カメラの映像では左側に写る
 const handsRightToLeft = () =>
   trackedHands.filter((h) => handStates.has(h.id)).sort((a, b) => a.lm[0].x - b.lm[0].x);
+// 手の番号は見失うたびに変わるので、採点は左右(0: 右手、1: 左手)で照合する
+const examSide = (id) => (exam?.hands === 2 ? handsRightToLeft().findIndex((h) => h.id === id) : 0);
+const ANSWER_WAIT_MS = 6000; // 最初の打鍵をここまで待つ
+const ANSWER_CLOSE_MS = 700; // 最初の打鍵からこの間に鳴った音を1問ぶんとして数える
+const TOO_EARLY_MS = 250; // 出題を見てからでは間に合わない早さの音は、前の問題の余りとみなす
 function stepExam(lms, t) {
   const E = exam;
   const hs = handsRightToLeft();
@@ -1680,14 +1722,16 @@ function stepExam(lms, t) {
         if (t - E.t < 5000) return '手を机に戻してください';
       }
       const p = who?.lm[TIP_JOINTS[f]];
-      E.q = { h, f, id: who?.id, key: p ? noteUnderFinger(who.id, f, p) : null, t };
+      E.q = { h: E.hands === 2 ? h : 0, f, key: p ? noteUnderFinger(who.id, f, p) : null, t };
       E.log = [];
     }
     const q = E.q;
     const name = (E.hands === 2 ? (q.h ? '左手の' : '右手の') : '') + FINGER_NAMES[q.f];
-    if (t - q.t < 2600) return `${E.i + 1}/${E.list.length} ${name}で1回叩いて`;
-    const L = E.log;
-    const good = L.find((e) => e.hand === q.id && e.f === q.f);
+    const answers = E.log.filter((e) => e.t - q.t >= TOO_EARLY_MS);
+    const isClosed = answers.length ? t - answers[0].t > ANSWER_CLOSE_MS : t - q.t > ANSWER_WAIT_MS;
+    if (!isClosed) return `${E.i + 1}/${E.list.length} ${name}で1回叩いて`;
+    const L = answers;
+    const good = L.find((e) => e.side === q.h && e.f === q.f);
     const b = (E.by[name] ??= [0, 0]);
     b[1]++;
     if (!L.length) E.miss++;
@@ -1697,10 +1741,10 @@ function stepExam(lms, t) {
       E.right++;
       b[0]++;
     }
-    E.extra += Math.max(0, L.length - 1);
+    E.extra += E.log.length - Math.min(1, L.length);
     const skip = good ?? L[0];
-    L.forEach((e) => {
-      if (e !== skip) E.kind[e.hand !== q.id ? 2 : e.f === q.f ? 0 : 1]++;
+    E.log.forEach((e) => {
+      if (e !== skip) E.kind[e.side !== q.h ? 2 : e.f === q.f ? 0 : 1]++;
     });
     E.q = null;
     E.t = t;
@@ -1718,7 +1762,7 @@ function stepExam(lms, t) {
     .filter(([, b]) => b[0] < b[1])
     .map(([k, b]) => `${k}${b[0]}/${b[1]}`)
     .join(' ');
-  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${weak ? '　苦手：' + weak : ''}　版23 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${delegateName} ${delegateTimings} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${weak ? '　苦手：' + weak : ''}　版24 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${delegateName} ${delegateTimings} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
   exam = null;
   speak(score + '点です');
 }
@@ -1775,7 +1819,8 @@ function stepWizard(lms, t) {
           : null;
       const kept = deskScan.log;
       deskScan = solveDeskPlane(deskScan.log, n && n[1] < -0.25 ? n : null);
-      if (deskScan) deskScan.log = kept.filter((_, i) => i % Math.ceil(kept.length / 150) === 0);
+      lastScanLog = kept.filter((_, i) => i % Math.ceil(kept.length / 150) === 0);
+      if (deskScan) deskScan.log = lastScanLog;
       wizard.step = 'hands';
       wizard.t = t;
       return deskScan ? '机の面を覚えました' : '机の面を測れませんでした';
@@ -1786,14 +1831,14 @@ function stepWizard(lms, t) {
     if (!pixelToKey && t - wizard.t > 12000) forcePlacement();
     if (pixelToKey && !wizard.set) wizard.set = t;
     if (pixelToKey && t - wizard.set > 1500) {
-      calibration = { step: 1, t, v: [], noise: 0 };
+      calibration = newCalibration(1, t);
       wizard.step = 'cal';
     }
     return pixelToKey ? 'そのまま。位置が決まりました' : '両手を机に置いて、止めてください';
   }
   if (calibration) return stepCalibration(t) ?? '準備できました';
   wizard = null;
-  statusNote = '合わせ完了。弾けます';
+  statusNote = isTapMeasured ? '合わせ完了。弾けます' : TAP_FAILED_NOTE;
   speak(statusNote);
   setHands(Math.max(1, Math.min(2, lastPlacementLog?.at(-1)?.lms.length ?? 2)));
 }
@@ -1921,6 +1966,13 @@ let slowFrameCount = 0;
 let measuredFrameCount = 0;
 let slowFrameRate = 0;
 let lastFaceAt = 0;
+// 別のアプリから戻った時、止められた音と映像を動かし直す
+document.addEventListener?.('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !video.srcObject) return;
+  resumeAudio();
+  video.play().catch(() => {});
+});
+document.addEventListener?.('pointerdown', () => resumeAudio());
 let wasPortrait = false;
 let lastCaptureAt = 0;
 let averageFrameMs = 33;
@@ -2035,7 +2087,7 @@ function processFrame(now, meta) {
   const playing = [];
   handStates.forEach((h) => h.fingers.forEach((f) => f.voice && playing.push(name(f.voice.note))));
   byId('res').textContent =
-    `版23${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
+    `版24${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
       lms
         .map((lm) =>
           (fingertipHeights(lm) ?? [])
@@ -2063,7 +2115,7 @@ function processFrame(now, meta) {
             ? 'ペダル中'
             : upVector && upVector[2] > 0.45
               ? `スマホが${Math.round(Math.asin(upVector[2]) * 57.3)}°上向きで、指が映りません（25°以下で弾けます）`
-              : fallbackReason || '弾けます（版23）';
+              : fallbackReason || (isTapMeasured ? '弾けます（版24）' : TAP_FAILED_NOTE);
 }
 // 途中で問題が起きても映像と案内を止めない
 let lastError = '';
@@ -2076,7 +2128,10 @@ function runSafely(name, f) {
     console.error(name, e);
     lastError = name + ': ' + String(e?.message ?? e).slice(0, 60);
     errorCounts[name] = (errorCounts[name] ?? 0) + 1;
-    if (name === '顔' && errorCounts[name] > 5) faceLandmarker = null;
+    if (name === '顔' && errorCounts[name] > 5) {
+      faceLandmarker = null;
+      if (isSustainOn()) toggleSustain(); // うなずきで切れなくなるため
+    }
     if (name === '体' && errorCounts[name] > 5) poseLandmarker = null;
   }
 }
@@ -2125,7 +2180,9 @@ byId('nxt').onclick = () => {
   } else if (calibration) calibration.t = -1e9;
 };
 try {
-  Object.assign(userAdjustment, JSON.parse(localStorage.getItem('adj19') ?? '{}'));
+  // ドラッグのずれ(mx, my)はその場限り。残すと、置き直しても鍵盤がずれ続ける
+  const { tilt = 0, turn = 0, size = 100 } = JSON.parse(localStorage.getItem('adj19') ?? '{}');
+  Object.assign(userAdjustment, { tilt, turn, size });
 } catch {}
 byId('aU').oninput = () => {
   const d = +byId('aU').value;
@@ -2191,8 +2248,10 @@ byId('redo').onclick = () => {
   }
   calibration = null;
   statusNote = '';
+  clearShift();
   setHands(2);
   resetKeyboard();
+  replaceStartedAt = performance.now();
   statusNote = '手を置いて1秒止めると、そこに鍵盤が出ます';
 };
 const VIEW_NAMES = ['机の上 3D', '元の画面 2D', '鍵盤だけ', '上からの図'];
@@ -2221,10 +2280,7 @@ try {
 } catch {
   setView(0);
 }
-byId('mir').onclick = () => {
-  isMirrored = !isMirrored;
-  resetKeyboard();
-};
+byId('ped').onclick = toggleSustain;
 byId('flip').onclick = () => {
   isFaceChecked = true;
   isFlipped = !isFlipped;
@@ -2294,12 +2350,15 @@ canvas.onpointerdown = (e) => {
     if (!pixelToKey) resetKeyboard();
   }
 };
+// 遠くの机は画面の数ピクセルが数cmになるので、一度に動かせる量を抑える
+const MAX_SHIFT_MM = 100;
+const limitShift = (mm) => Math.min(MAX_SHIFT_MM, Math.max(-MAX_SHIFT_MM, mm));
 function moveKeyboard(q) {
   if (deskPlane) {
     const p = pixelToDesk({ ...deskPlane, d: deskPlane.d + 7 }, ...q);
     if (!p || !grabbedKeyboard.p) return;
-    userAdjustment.mx = grabbedKeyboard.mx + p[0] - grabbedKeyboard.p[0];
-    userAdjustment.my = grabbedKeyboard.my + p[1] - grabbedKeyboard.p[1];
+    userAdjustment.mx = limitShift(grabbedKeyboard.mx + p[0] - grabbedKeyboard.p[0]);
+    userAdjustment.my = limitShift(grabbedKeyboard.my + p[1] - grabbedKeyboard.p[1]);
     placeKeyboardOnDesk(lastDeskLog);
   } else {
     cornerPixels = grabbedKeyboard.pts.map((p) => [
@@ -2317,10 +2376,6 @@ canvas.onpointermove = (e) => {
   }
 };
 canvas.onpointerup = canvas.onpointercancel = () => {
-  if (grabbedKeyboard && deskPlane)
-    try {
-      localStorage.setItem('adj19', JSON.stringify(userAdjustment));
-    } catch {}
   grabbedKeyboard = null;
   draggedCorner = -1;
   backgroundAnchor = null;
@@ -2347,8 +2402,8 @@ byId('go').onclick = async () => {
   byId('go').disabled = true;
   byId('s').textContent = 'カメラと手の認識を準備しています…';
   try {
+    speak('準備しています'); // 音声案内も、押した直後に1度話さないと使えない
     await startAudio();
-    speak('準備しています');
     await ask;
     video.srcObject = await navigator.mediaDevices.getUserMedia({
       video: {

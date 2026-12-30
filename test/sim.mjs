@@ -407,9 +407,10 @@ let g = 0;
 const T0 = now;
 let last = '';
 while (!api.ready() && now - T0 < 150000 && g++ < 9000) {
-  if (/叩いて/.test(els.msg?.textContent ?? els.s?.textContent))
+  if (/叩いて/.test(els.msg?.textContent ?? els.s?.textContent)) {
     await tap(g % 2, (1 + (g % 4)) | 0);
-  else if (/滑らせ/.test(els.msg?.textContent)) {
+    if (E.SLOWCAL) await wait(+E.SLOWCAL); // 間をあけてゆっくり叩く人
+  } else if (/滑らせ/.test(els.msg?.textContent)) {
     const q0 = now;
     slideOff = [
       (E.SMALL ? 20 : 60) * Math.sin(now / 1700),
