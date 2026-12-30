@@ -361,15 +361,19 @@ const ENSLAVING = {
   ],
 };
 function upd() {
-  lift.forEach((a) => a.fill(0));
+  // HOVER: 弾いている間、指を机から浮かせておく高さ(mm)。叩く指だけが机に着く
+  const hover = api?.ready() ? +(E.HOVER ?? 0) : 0;
+  lift.forEach((a) => a.fill(hover));
   if (!act) return;
   const e = (now - act.t) / (api.ready() ? +(process.env.FAST ?? 1) : 1);
   const a = e < 110 ? e / 110 : e < 150 ? 1 : e < 220 ? 1 - (e - 150) / 70 : 0;
-  lift[act.h][act.f] = act.A * a;
+  const rise = e < 110 ? 1 - e / 110 : e > 400 ? Math.min(1, (e - 400) / 110) : 0;
+  lift[act.h][act.f] = act.A * a + hover * rise;
   // つられた指は少し先に動き終わる
   const e2 = e + (E.LAG ? -E.LAG * (1 + 0.5 * Math.sin(act.t)) : 25),
     b = e2 < 0 ? 0 : e2 < 110 ? e2 / 110 : e2 < 150 ? 1 : e2 < 220 ? 1 - (e2 - 150) / 70 : 0;
-  for (const n of [act.f - 1, act.f + 1]) if (n >= 0 && n < 5) lift[act.h][n] = act.A * act.co * b;
+  for (const n of [act.f - 1, act.f + 1])
+    if (n >= 0 && n < 5) lift[act.h][n] = act.A * act.co * b + hover;
   if (E.LAG)
     for (const n of [act.f - 2, act.f + 2])
       if (n >= 0 && n < 5) lift[act.h][n] = act.A * act.co * 0.7 * b;
@@ -461,7 +465,11 @@ for (let i = 0; i < N; i++) {
     const q = api.drawn(pix(cam(...joints(h)[0]))[0] / 640, f);
     if (q) drawn.push(q);
   });
+  // 浮かせた指は、まっすぐ下ろした所を本当の位置とする
+  const kept = lift[h][f];
+  lift[h][f] = 0;
   const tip = pix(cam(...joints(h)[4 + 4 * f]));
+  lift[h][f] = kept;
   // 使う人が見ている鍵(画面の表示)を正解にする
   const want =
       api.shown(pix(cam(...joints(h)[0]))[0] / 640, f) ?? api.noteAt(...api.map(api.H, ...tip)),
@@ -471,7 +479,7 @@ for (let i = 0; i < N; i++) {
   // 画面で指先の真下に見える鍵。光る鍵とは独立に確かめる。映像の外の指先は、アプリが描いた位置で見る
   const middle = (k) => drawn.map((q) => q[k]).sort((a, b) => a - b)[drawn.length >> 1];
   const under =
-    tip[1] < 474 || !drawn.length
+    tip[1] < 474 || E.HOVER || !drawn.length
       ? api.noteAt(...api.map(api.H, ...tip))
       : api.noteAt(middle(0), Math.min(0.3, middle(1)));
   await tap(h, f);
