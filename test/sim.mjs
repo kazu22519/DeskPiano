@@ -166,7 +166,7 @@ src = src
   .replace(/await import\(/g, 'await _imp(')
   .replace('function playNote(note, strength) {', 'function playNote(note, strength) {__p(note);');
 src +=
-  ';return{drawn(x,f){let b=null,d=1e9;for(const h of trackedHands){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}if(!b)return null;const p=b.lm[TIP_JOINTS[f]];return applyHomography(pixelToKey,p.x*canvas.width,p.y*canvas.height)},shown(x,f){let b=null,d=1e9;for(const h of trackedHands){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}return b&&noteUnderFinger(b.id,f,b.lm[TIP_JOINTS[f]])},get up(){return upVector},get desk(){return deskPlane},get fk(){return focalRatio},get N(){return whiteNotes.length},get H(){return pixelToKey},get Hi(){return keyToPixel},homography,map:applyHomography,noteAt,errors:()=>lastError,ready:()=>!!pixelToKey&&!wizard&&!calibration}';
+  ';return{litAt(x,f){let b=null,d=1e9;for(const h of trackedHands){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}if(!b)return null;const m=noteUnderFinger(b.id,f,b.lm[TIP_JOINTS[f]]);const i=whiteNotes.indexOf(m);return i<0?[NaN,1]:[i,0]},drawn(x,f){let b=null,d=1e9;for(const h of trackedHands){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}if(!b)return null;const p=b.lm[TIP_JOINTS[f]];return applyHomography(pixelToKey,p.x*canvas.width,p.y*canvas.height)},shown(x,f){let b=null,d=1e9;for(const h of trackedHands){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}return b&&noteUnderFinger(b.id,f,b.lm[TIP_JOINTS[f]])},get up(){return upVector},get desk(){return deskPlane},get fk(){return focalRatio},get N(){return whiteNotes.length},get H(){return pixelToKey},get Hi(){return keyToPixel},homography,map:applyHomography,noteAt,errors:()=>lastError,ready:()=>!!pixelToKey&&!wizard&&!calibration}';
 const AF = Object.getPrototypeOf(async function () {}).constructor;
 var api;
 api = await new AF(...Object.keys(stub), '_imp', '__p', src)(...Object.values(stub), null, (m) =>
@@ -221,8 +221,23 @@ const YAW = +(E.YAW ?? 0) * D,
   HARD = +(E.HARD ?? 1);
 let liftZ = 0,
   away = 0;
+// REAL: 実機に近い誤差の強さ(1で版28の実機の点数に近い)。値は実測ではなく、点数が合うように決めた仮のもの
+// - 前のコマに引っぱられる遅れ - 数コマ続くぶれ(手全体と関節ごと) - 立体形状の、続くゆがみ
+const REAL = +(E.REAL ?? 0);
+const persist = (old, keep, size) => old * keep + Math.sqrt(1 - keep * keep) * gs() * size;
+// 手はじっとしているつもりでも少しずつ動き、指を上げると手全体もつられて動く
+const drift = { 0: [0, 0, 0], 1: [0, 0, 0] };
+function moveHands(ms) {
+  if (!REAL) return;
+  const keep = Math.exp(-ms / 2500);
+  for (const h of [0, 1])
+    drift[h] = drift[h].map((v, i) => persist(v, keep, [5, 5, 1.5][i] * REAL));
+}
 function joints(h) {
-  return joints0(h).map(([x, y, z]) => {
+  const up = REAL ? Math.max(...lift[h]) : 0;
+  const [dx, dy, dz] = drift[h];
+  return joints0(h).map(([x0, y0, z0]) => {
+    const [x, y, z] = [x0 + dx, y0 + dy - up * 0.1, z0 + Math.max(0, dz) + up * 0.12];
     const b = y + DIST;
     return [
       x * Math.cos(YAW) - b * Math.sin(YAW),
@@ -248,6 +263,43 @@ function joints0(h) {
   return J;
 }
 const pose = { 0: [1, 0], 1: [1, 0] };
+const track = { 0: null, 1: null };
+function addRealErrors(h, L) {
+  if (!REAL) return L;
+  const T = (track[h] ??= {
+    at: now,
+    out: null,
+    whole: [0, 0],
+    each: L.map(() => [0, 0]),
+    bend: L.map(() => [0, 0, 0]),
+  });
+  const frames = Math.min(6, (now - T.at) / 60);
+  T.at = now;
+  const keep = 0.8 ** frames;
+  T.whole = T.whole.map((v) => persist(v, keep, (1.5 * REAL) / 640));
+  T.each = T.each.map((e) => e.map((v) => persist(v, keep, (2 * REAL) / 640)));
+  T.bend = T.bend.map((e) => e.map((v) => persist(v, 0.93 ** frames, 0.0025 * REAL)));
+  const follow = 1 - (0.4 * Math.min(1, REAL)) ** Math.max(0.5, frames);
+  const out = L.map((p, i) => {
+    const x = p.x + T.whole[0] + T.each[i][0];
+    const y = p.y + T.whole[1] + T.each[i][1];
+    const o = T.out?.[i];
+    return { x: o ? o.x + (x - o.x) * follow : x, y: o ? o.y + (y - o.y) * follow : y, z: 0 };
+  });
+  const w = L.w.map((p, i) => {
+    const q = { x: p.x + T.bend[i][0], y: p.y + T.bend[i][1], z: p.z + T.bend[i][2] };
+    const o = T.out?.w[i];
+    if (!o) return q;
+    return {
+      x: o.x + (q.x - o.x) * follow,
+      y: o.y + (q.y - o.y) * follow,
+      z: o.z + (q.z - o.z) * follow,
+    };
+  });
+  T.out = out;
+  out.w = w;
+  return out;
+}
 function hand(h) {
   const C = joints(h).map((p) => cam(...p)),
     m = [0, 1, 2].map((i) => C.reduce((a, p) => a + p[i], 0) / 21);
@@ -275,7 +327,7 @@ function hand(h) {
       z: q[1] * Math.sin(po[1]) + q[2] * Math.cos(po[1]) + gs() * 0.002 * JN,
     };
   });
-  return L;
+  return addRealErrors(h, L);
 }
 scene = () => {
   const m0 = els.msg?.textContent ?? '',
@@ -309,7 +361,9 @@ scene = () => {
 };
 const tick = async () => {
   const dt = 1000 / fps;
-  now += dt * (0.85 + 0.3 * rnd());
+  const step = dt * (0.85 + 0.3 * rnd());
+  now += step;
+  moveHands(step);
   if (E.SENSOR !== '0') {
     const U0 = -upc[1],
       U1 = upc[0],
@@ -401,7 +455,7 @@ const tap = async (h, f) => {
     h,
     f,
     t: now,
-    A: (26 + rnd() * 14) * (api.ready() ? +(process.env.SOFT ?? 1) : 1),
+    A: (REAL ? 15 + rnd() * 15 : 26 + rnd() * 14) * (api.ready() ? +(process.env.SOFT ?? 1) : 1),
     co: +(process.env.CO ?? 0.25) + 0.2 * rnd(),
   };
   await wait(520 * (api?.ready() ? +(process.env.FAST ?? 1) : 1));
@@ -461,6 +515,13 @@ for (let i = 0; i < N; i++) {
     w[1] += reach;
   });
   const drawn = [];
+  // 実機の採点と同じく、案内が出た時に光っていた鍵を正解にする。叩くのは少し後
+  let askedKey = null;
+  if (REAL) {
+    await wait(300);
+    askedKey = api.shown(pix(cam(...joints(h)[0]))[0] / 640, f);
+    await wait(600 + rnd() * 600);
+  }
   await wait(E.FAST ? 60 : 300, () => {
     const q = api.drawn(pix(cam(...joints(h)[0]))[0] / 640, f);
     if (q) drawn.push(q);
@@ -472,7 +533,9 @@ for (let i = 0; i < N; i++) {
   lift[h][f] = kept;
   // 使う人が見ている鍵(画面の表示)を正解にする
   const want =
-      api.shown(pix(cam(...joints(h)[0]))[0] / 640, f) ?? api.noteAt(...api.map(api.H, ...tip)),
+      askedKey ??
+      api.shown(pix(cam(...joints(h)[0]))[0] / 640, f) ??
+      api.noteAt(...api.map(api.H, ...tip)),
     n = played.length,
     t0 = now;
   if ([61, 63, 66, 68, 70].includes(want)) black++;
@@ -509,6 +572,44 @@ for (const z of [25, 45, 80]) {
   }
   air.push((played.length - n1) / 40);
   liftZ = 0;
+  await wait(400);
+}
+// 手をわざと白鍵1つぶん横へ動かし、0.6秒後に光る鍵が付いてくるか。
+// 動かす前からのずれは数えず、動いた鍵の数が正しいかだけを見る
+let followed = 0;
+let moves = 0;
+if (!E.HOVER) {
+  const lit = () =>
+    [0, 1].slice(0, HANDS).map((h) =>
+      [1, 2, 3, 4].map((f) => {
+        const [u, w] = api.litAt(pix(cam(...joints(h)[0]))[0] / 640, f) ?? [NaN, 0];
+        return w > 0.37 ? NaN : u;
+      }),
+    );
+  let side = 0;
+  for (let i = 0; i < 24; i++) {
+    const before = lit();
+    const next = side === 0 ? (i % 4 < 2 ? 1 : -1) : 0;
+    const from = side;
+    const t0 = now;
+    await wait(200, () => {
+      const x = from + (next - from) * Math.min(1, (now - t0) / 200);
+      wob.forEach((w) => (w[0] = x * 23.5));
+    });
+    wob.forEach((w) => (w[0] = next * 23.5));
+    side = next;
+    await wait(600);
+    const after = lit();
+    before.forEach((row, h) =>
+      row.forEach((u, k) => {
+        const d = Math.abs(after[h][k] - u);
+        if (!Number.isFinite(d)) return;
+        moves++;
+        followed += d === 1;
+      }),
+    );
+  }
+  wob.forEach((w) => (w[0] = 0));
   await wait(400);
 }
 // 60秒: 静止と手の移動だけ(鳴ってはいけない)
@@ -594,6 +695,7 @@ console.log(
     blackAtRest: black / N,
     ghostPerMin: played.length - n,
     underRate: +(underHits / Math.max(1, N - miss)).toFixed(3),
+    follow: +(followed / Math.max(1, moves)).toFixed(3),
     delayMs: Math.round(delay[delay.length >> 1]),
     sens: els.sens.value,
   }),

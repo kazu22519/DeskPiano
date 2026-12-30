@@ -125,6 +125,34 @@ const S = [
     '2',
     0.04,
   ],
+  [
+    '実機に近い・上向き20°',
+    { ENSLAVE: 1, HARD: 3, JN: 2, STUBBORN: 1, REAL: 1.5, TILT: -20, DIST: 300, HGT: 45 },
+    '18',
+    '1.5',
+    0.04,
+  ],
+  [
+    '実機に近い・上向き20°・遠い',
+    { ENSLAVE: 1, HARD: 3, JN: 2, STUBBORN: 1, REAL: 1.5, TILT: -20, DIST: 340, HGT: 45 },
+    '18',
+    '1.5',
+    0.04,
+  ],
+  [
+    '実機に近い・センサー3°ずれ',
+    { ENSLAVE: 1, HARD: 3, JN: 2, STUBBORN: 1, REAL: 1.5, TILT: -20, DIST: 300, HGT: 45, TERR: 3 },
+    '18',
+    '1.5',
+    0.04,
+  ],
+  [
+    '実機に近い・上向き10°',
+    { ENSLAVE: 1, HARD: 3, JN: 2, STUBBORN: 1, REAL: 1.5, TILT: -10, DIST: 300, HGT: 45 },
+    '18',
+    '1.5',
+    0.04,
+  ],
   ['合わせでゆっくり叩く', { SLOWCAL: 1700, HARD: 3 }, '16', '2', 0.04],
   ['悪条件が重なる', { SOFT: 0.6, CO: 0.45, HARD: 3 }, '20', '2', 0.1],
 ];
@@ -165,7 +193,7 @@ for (const [name, e, f, n, d] of S) {
     .join('/');
   sum += a;
   console.log(
-    `${a.toFixed(0).padStart(4)}点  正解${av('ok')}% 違う鍵${av('wrong')}% 鳴らない${av('miss')}% 余分${av('extra')}% 遅れ${Math.round(R.reduce((x, q) => x + (q?.delayMs ?? 0), 0) / R.length)}ms  真下${av('underRate')}%  空中25/45/80mmで鳴る${air}%  ${name}${R.some((q) => !q) ? ' (合わせ失敗あり)' : ''}`,
+    `${a.toFixed(0).padStart(4)}点  正解${av('ok')}% 違う鍵${av('wrong')}% 鳴らない${av('miss')}% 余分${av('extra')}% 遅れ${Math.round(R.reduce((x, q) => x + (q?.delayMs ?? 0), 0) / R.length)}ms  真下${av('underRate')}% 追従${av('follow')}%  空中25/45/80mmで鳴る${air}%  ${name}${R.some((q) => !q) ? ' (合わせ失敗あり)' : ''}`,
   );
 }
 console.log(`平均 ${(sum / S.length).toFixed(1)}点`);
