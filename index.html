@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>机ピアノ</title>
+<style>
+:root{color-scheme:dark;--bg:#10151c;--fg:#eef0e8;--key:#f2c14e}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif;overflow:hidden}
+canvas{width:100%;height:100%;object-fit:contain;touch-action:none}
+#start{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:20px;background:var(--bg);padding:24px;text-align:center}
+button{font:inherit;padding:12px 28px;border:0;border-radius:6px;background:var(--key);color:#10151c}
+#bar{flex-wrap:wrap;position:fixed;left:env(safe-area-inset-left,8px);right:8px;top:6px;display:flex;justify-content:space-between;gap:8px;text-shadow:0 1px 3px #000}
+#bar button{padding:6px 12px}
+#rot{display:none;position:fixed;inset:0;z-index:2;background:var(--bg);place-content:center;text-align:center;padding:24px}
+@media (orientation:portrait){#rot{display:grid}}
+#res{position:fixed;left:8px;right:8px;bottom:calc(6px + env(safe-area-inset-bottom));text-align:center;text-shadow:0 1px 3px #000;pointer-events:none}
+#bar:not(.open)>:not(#msg):not(#set):not(#flip){display:none}
+#a4,#tape,#d3,#tch,label:has(#tol){display:none!important}
+body:not(.dbg) #res{display:none}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="bar" hidden><span id="msg"></span><label>感度 <input id="sens" type="range" min="0.6" max="2.5" step="0.1" value="1.2" style="width:80px"></label><button id="view">鍵盤画面</button><button id="flip">上下反転</button><button id="mir">左右反転</button><button id="wz">おまかせ合わせ</button><button id="tch">接触合わせ</button><label>接触mm <input id="tol" type="range" min="5" max="40" value="20" style="width:70px"></label><button id="d3">3D高さ</button><button id="chd">和音オフ</button><button id="tape">メジャー</button><button id="a4">実寸合わせ</button><button id="ali">音合わせ</button><button id="cal">キャリブ</button><button id="desk">机を検出</button><button id="set">設定</button><button id="redo">置き直す</button></div>
+<div id="res"></div>
+<div id="start"><p id="s">スマホを手の奥に横向きで立てて、机で弾きます。</p><button id="go">開始</button></div>
+<div id="rot">スマホを横向きにしてください。</div>
+<video id="v" playsinline muted hidden></video>
+<script type="module">
+const $=id=>document.getElementById(id), c=$('c'), g=c.getContext('2d'), v=$('v');
+const NAMES=['左の手前','右の手前','右の奥','左の奥'];
+const UV=[[0,0],[8,0],[8,1],[0,1]];           // u: 白鍵番号, v: 手首側0 → 奥1
+const WHITE=[60,62,64,65,67,69,71,72], BLACK={1:61,2:63,4:66,5:68,6:70};
+const TIPS=[4,8,12,16,20], BASE=[2,5,9,13,17];
+const BONES=[[0,1,2,3,4],[0,5,6,7,8],[5,9,10,11,12],[9,13,14,15,16],[13,17,18,19,20],[0,17]];
+let pts=[], H=null, Hi=null, hands, face, ac, sustain=false, frame=0;
+const state=new Map(), voices=new Set(), buffers={};
+let nodBase=null, nodDown=0, lastNod=0, lat=0;
+
+// 画素 ⇔ 机面の射影変換
+function homography(src,dst){
+  const A=[];
+  src.forEach(([x,y],i)=>{const [u,w]=dst[i];
+    A.push([x,y,1,0,0,0,-u*x,-u*y,u],[0,0,0,x,y,1,-w*x,-w*y,w]);});
+  for(let i=0;i<8;i++){
+    let p=i;for(let r=i+1;r<8;r++)if(Math.abs(A[r][i])>Math.abs(A[p][i]))p=r;
+    [A[i],A[p]]=[A[p],A[i]];
+    if(Math.abs(A[i][i])<1e-9)return null;
+    for(let r=0;r<8;r++)if(r!==i){const f=A[r][i]/A[i][i];for(let k=i;k<9;k++)A[r][k]-=f*A[i][k];}
+  }
+  return [...A.map((r,i)=>r[8]/r[i]),1];
+}
+const map=(M,x,y)=>{const d=M[6]*x+M[7]*y+M[8];return[(M[0]*x+M[1]*y+M[2])/d,(M[3]*x+M[4]*y+M[5])/d]};
+function noteAt(u,w){
+  if(u<0||u>=8||w<-.3||w>1.3)return null;
+  if(w>.37){const b=Math.round(u);if(BLACK[b]&&Math.abs(u-b)<.29)return BLACK[b];}
+  return WHITE[u|0];
+}
+
+// 弦の物理モデル(Karplus-Strong)を先に計算しておく
+function pluck(m){
+  if(buffers[m])return buffers[m];
+  const sr=ac.sampleRate, N=Math.round(sr/(440*2**((m-69)/12))), b=ac.createBuffer(1,sr*3,sr), d=b.getChannelData(0);
+  for(let i=0;i<N;i++)d[i]=(Math.random()*2-1)*.5;
+  for(let i=1;i<N;i++)d[i]=(d[i]+d[i-1])/2;
+  for(let i=N;i<d.length;i++)d[i]=(d[i-N]+d[i-N+1])*.498;
+  return buffers[m]=b;
+}
+function play(m,k){
+  const s=ac.createBufferSource(), a=ac.createGain();
+  s.buffer=pluck(m);s.connect(a).connect(ac.destination);s.start();
+  a.gain.value=.3+.7*k;
+  const voice={a,held:true,note:m,k};voices.add(voice);s.onended=()=>voices.delete(voice);
+  return voice;
+}
+function release(voice){
+  if(!voice)return;voice.held=false;
+  if(!sustain)voice.a.gain.setTargetAtTime(0,ac.currentTime,.08);
+}
+
+// 押下判定: 指の付け根に対して「下がって、止まる」。疑わしければ鳴らさない
+function press(lm,hand,t,seen){
+  const P=lm.map(p=>[p.x*c.width,p.y*c.height]);
+  const size=Math.max(Math.hypot(P[9][0]-P[0][0],P[9][1]-P[0][1]),Math.hypot(P[5][0]-P[17][0],P[5][1]-P[17][1]));
+  const k=+$('sens').value;
+  const rel=TIPS.map((i,f)=>(P[i][1]-P[BASE[f]][1])/size);
+  const prev=state.get(hand), dt=prev?(t-prev.t)/1000:1;
+  const calm=prev && dt<.15 && Math.hypot(P[0][0]-prev.w[0],P[0][1]-prev.w[1])/size/dt<2;
+  const vel=rel.map((r,f)=>prev?(r-prev.rel[f])/dt:0);
+  const fingers=prev?.fingers??TIPS.map(()=>({armed:null,voice:null,low:0}));
+  const median=[...vel].sort((a,b)=>a-b)[2];
+  const hits=[];
+  fingers.forEach((s,f)=>{
+    const [u,w]=map(H,...P[TIPS[f]]), own=vel[f]-median;
+    if(cal){if(calm&&f&&own>0)cal.v.push(own);return;}
+    const up=above(lm,f), tol=+$('tol').value;
+    if(up!==null)s.z=s.z===undefined?up:(s.z+up)/2;else s.z=undefined;
+    if(touch)return;
+    if(s.voice){
+      if(s.z>tol+10||rel[f]<s.low-.05/k||noteAt(u,w)===null){release(s.voice);s.voice=null;}
+      return;
+    }
+    // 70ms後も指が下りたまま同じ鍵の上にあれば鳴らす
+    if(s.wait){
+      if(!calm||rel[f]<s.wait.low-.03||(noteAt(u,w)!==s.wait.m))s.wait=null;
+      else if(t-s.wait.t>=70){hits.push({s,...s.wait});s.wait=null;}
+      return;
+    }
+    const need=(f===0?1.3:.7)/k;
+    if(calm&&own>need&&!s.armed&&own>=.6*Math.max(...vel.map(x=>x-median)))s.armed={t,from:prev.rel[f],peak:own};
+    else if(s.armed){
+      s.armed.peak=Math.max(s.armed.peak,own);
+      if(!calm||t-s.armed.t>220)s.armed=null;
+      else if(vel[f]<.4){
+        if(align){if(rel[f]-s.armed.from>.05/k)alignTap(u,t);s.armed=null;return;}
+        let m=noteAt(u,w);
+        // 白鍵の境目すれすれは鳴らさない
+        if(m!==null&&WHITE.includes(m)&&Math.abs(u-Math.round(u))<.08)m=null;
+        // 3Dで机から浮いている指は鳴らさない。高さが分からない指も鳴らさない
+        if(floor&&!(s.z<=tol))m=null;
+        if(m!==null&&rel[f]-s.armed.from>.05/k){s.wait={t,m,drop:rel[f]-s.armed.from,k:Math.min(1,Math.max(0,(s.armed.peak-need)/2)),low:rel[f]};}
+        s.armed=null;
+      }
+    }
+  });
+  let lock=prev?.lock??0;
+  hits.sort((a,b)=>b.drop-a.drop);
+  if(!chord)hits.splice(t-lock<120?0:1);
+  hits.forEach(h=>{h.s.voice=play(h.m,h.k);h.s.low=h.low;lock=t;});
+  state.set(hand,{t,rel,w:P[0],fingers,lock});seen.add(hand);
+}
+
+function nod(lm,t){
+  const eye=(lm[33].y+lm[263].y)/2, r=(lm[1].y-eye)/(lm[152].y-eye);
+  nodBase??=r;
+  const d=r-nodBase;
+  if(!nodDown&&d>.06&&t-lastNod>800)nodDown=t;
+  else if(nodDown&&d<.02){
+    if(t-nodDown<600){sustain=!sustain;lastNod=t;
+      if(!sustain)voices.forEach(x=>x.held||x.a.gain.setTargetAtTime(0,ac.currentTime,.08));}
+    nodDown=0;
+  } else if(nodDown&&t-nodDown>600)nodDown=0;
+  if(!nodDown)nodBase+=(r-nodBase)*.05;
+}
+
+// 表示は既定で鏡。上下・左右はボタンで切り替え
+let chord=false, flip=true, mirror=true, big=0;
+const show=([x,y])=>[mirror?c.width-x:x,flip?c.height-y:y];
+const flat=(u,w)=>big===2?[c.width*(.08+.105*u),c.height*(.62-.4*w)]:[u/8*c.width,c.height*(.85-.65*w)];
+const tr=p=>big&&H?flat(...map(H,...p)):show(p);
+function line(list){g.beginPath();list.forEach((p,i)=>g[i?'lineTo':'moveTo'](...tr(p)));g.stroke();}
+function draw(res){
+  const front=big&&H;g.clearRect(0,0,c.width,c.height);
+  g.save();g.translate(mirror?c.width:0,flip?c.height:0);g.scale(mirror?-1:1,flip?-1:1);if(!front)g.drawImage(v,0,0);g.restore();
+  g.lineWidth=2;g.strokeStyle='#f2c14e';
+  if(Hi){
+    const q=front?flat:(u,w)=>show(map(Hi,u,w)), on=new Map();
+    state.forEach(h=>h.fingers.forEach((f,i)=>{if(f.voice)on.set(f.voice.note,Math.max(f.voice.k,on.get(f.voice.note)??0));}));
+    const over=new Set();
+    res?.landmarks.forEach(lm=>TIPS.forEach(i=>over.add(noteAt(...map(H,lm[i].x*c.width,lm[i].y*c.height)))));
+    const key=(x0,x1,w0,fill,m)=>{
+      g.beginPath();[q(x0,w0),q(x1,w0),q(x1,1),q(x0,1)].forEach((p,i)=>g[i?'lineTo':'moveTo'](...p));g.closePath();
+      g.fillStyle=fill;g.fill();
+      if(over.has(m)&&!on.has(m)){g.fillStyle='rgba(0,120,255,.18)';g.fill();}
+      if(on.has(m)){g.fillStyle=`rgba(0,120,255,${.3+.65*on.get(m)})`;g.fill();}
+      g.stroke();
+    };
+    g.strokeStyle=big===2?'#ef9f27':'rgba(0,0,0,.6)';
+    WHITE.forEach((m,i)=>key(i,i+1,0,big===2?'#5c3a14':front?'rgba(255,255,255,.92)':'rgba(255,255,255,.45)',m));
+    for(const b in BLACK)key(+b-.29,+b+.29,.37,big===2?'#444':'rgba(0,0,0,.6)',BLACK[b]);
+  }
+  if(!front)pts.forEach(p=>{g.fillStyle='#f2c14e';g.beginPath();g.arc(...show(p),c.width*.013,0,7);g.fill();});
+  if(front&&big===2){diagram(res);return;}
+  g.strokeStyle='#7fe0d0';
+  if(H)res?.landmarks.forEach(lm=>TIPS.forEach(i=>{const p=[lm[i].x*c.width,lm[i].y*c.height];
+    g.fillStyle=noteAt(...map(H,...p))===null?'#888':'#3ddc84';g.beginPath();g.arc(...tr(p),c.width*.01,0,7);g.fill();}));
+  res?.landmarks.forEach(lm=>BONES.forEach(b=>line(b.map(i=>[lm[i].x*c.width,lm[i].y*c.height]))));
+}
+
+// 机に置いて止まった手の指先から、鍵盤を自動で置く
+let rest=null, drag=-1, provisional=false;
+function fit(){const a=homography(pts,UV),b=homography(UV,pts);if(a&&b){H=a;Hi=b;anchor=null;}}
+function auto(list,t){
+  if(!list.length){rest=null;return;}
+  const P=list.map(lm=>lm.map(p=>show([p.x*c.width,p.y*c.height])));
+  const size=Math.hypot(P[0][9][0]-P[0][0][0],P[0][9][1]-P[0][0][1]);
+  const now=P.map(h=>h[8]);
+  if(!rest||rest.tips.length!==now.length||now.some((q,i)=>Math.hypot(q[0]-rest.tips[i][0],q[1]-rest.tips[i][1])>size*.15))
+    {rest={t,tips:now};return;}
+  if(t-rest.t<1000)return;
+  const tips=P.flatMap(h=>[8,12,16,20].map(i=>h[i])), xs=tips.map(q=>q[0]);
+  const mid=(Math.min(...xs)+Math.max(...xs))/2, w=Math.max(Math.max(...xs)-Math.min(...xs)+size,size*5);
+  const y=tips.reduce((a,q)=>a+q[1],0)/tips.length, dir=Math.sign(y-P[0][0][1])||-1, d=size*.6*dir;
+  pts=[[mid-w/2,y-d],[mid+w/2,y-d],[mid+w/2,y+d],[mid-w/2,y+d]].map(show);
+  fit();rest=null;provisional=false;
+}
+// 手を手首の近さで追い続け、ぶれだけをならす(速い動きはほぼそのまま通す)
+let tracks=[], nextId=0;
+function track(list,t){
+  const free=[...tracks];
+  tracks=list.map(raw=>{
+    let best=-1, near=.2;
+    free.forEach((h,i)=>{const d=Math.hypot(h.lm[0].x-raw[0].x,h.lm[0].y-raw[0].y);if(d<near){near=d;best=i;}});
+    if(best<0)return{id:nextId++,t,lm:raw.map(p=>({x:p.x,y:p.y}))};
+    const h=free.splice(best,1)[0], dt=Math.max((t-h.t)/1000,.001);
+    const lm=raw.map((p,i)=>{const q=h.lm[i], cut=2+40*Math.hypot(p.x-q.x,p.y-q.y)/dt, a=1/(1+1/(6.283*cut*dt));
+      return{x:q.x+a*(p.x-q.x),y:q.y+a*(p.y-q.y)};});
+    return{id:h.id,t,lm};
+  });
+  return tracks;
+}
+// 机の自動検出: 領域分割で机の画素を選び、深度が平面に乗る所へ鍵盤を置く
+let models=null, busy=false, note='';
+async function findDesk(){
+  if(busy)return;busy=true;reset();
+  try{
+    note='机の検出を準備中（初回は時間がかかります）…';
+    const T=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2');
+    models??=await Promise.all([
+      T.pipeline('image-segmentation','Xenova/segformer-b0-finetuned-ade-512-512'),
+      T.pipeline('depth-estimation','onnx-community/depth-anything-v2-small',{dtype:'q8'})]);
+    note='机を探しています。手をどけて、そのまま…';
+    await new Promise(f=>setTimeout(f,1500));
+    const W=320,h=Math.round(W*c.height/c.width),o=new OffscreenCanvas(W,h);
+    o.getContext('2d').drawImage(v,0,0,W,h);
+    const img=T.RawImage.fromCanvas(o);
+    const seg=await models[0](img);
+    const masks=seg.filter(m=>/table|desk|counter/i.test(m.label)).map(m=>m.mask.data);
+    const d=(await models[1](img)).depth.data;
+    let use=[];
+    for(let i=0;i<W*h;i++)if(masks.some(m=>m[i]>127))use.push(i);
+    // 体より手前(深度の値が体より大きい=カメラに近い)の机だけを残す
+    const body=seg.find(m=>m.label==='person')?.mask.data;
+    if(body){const z=[];for(let i=0;i<W*h;i++)if(body[i]>127)z.push(d[i]);
+      z.sort((x,y)=>x-y);if(z.length)use=use.filter(i=>body[i]<=127&&d[i]>z[z.length>>1]);}
+    if(use.length<W*h*.05)throw 0;
+    let ok=use, a;
+    for(const tol of [40,16,8,6]){
+      const M=[[0,0,0,0],[0,0,0,0],[0,0,0,0]];
+      for(const i of ok){const q=[i%W/W,(i/W|0)/h,1];for(let j=0;j<3;j++){for(let k=0;k<3;k++)M[j][k]+=q[j]*q[k];M[j][3]+=q[j]*d[i];}}
+      for(let j=0;j<3;j++)for(let n=0;n<3;n++)if(n!==j){const f=M[n][j]/M[j][j];for(let k=j;k<4;k++)M[n][k]-=f*M[j][k];}
+      a=M.map((m,j)=>m[3]/m[j]);
+      ok=use.filter(i=>Math.abs(a[0]*(i%W)/W+a[1]*(i/W|0)/h+a[2]-d[i])<tol);
+      if(ok.length<W*h*.05)throw 0;
+    }
+    const flat=new Set(ok), ys=ok.map(i=>i/W|0).sort((x,y)=>x-y);
+    const run=y=>{let best=[0,0],st=-1;for(let x=0;x<=W;x++){const on=x<W&&flat.has(y*W+x);
+      if(on&&st<0)st=x;if(!on&&st>=0){if(x-st>best[1]-best[0])best=[st,x];st=-1;}}return best;};
+    const k=c.width/W;
+    const row=q=>{const y=ys[ys.length*q|0],[l,rt]=run(y);if(rt-l<W*.3)throw 0;
+      const pad=(rt-l)*.1;return[(l+pad)*k,(rt-pad)*k].map(x=>show([x,y*k])).sort((m,n)=>m[0]-n[0]).map(show);};
+    const near=row(.25), far=row(.75);
+    if(far[0][1]-near[0][1]<c.height*.06)throw 0;
+    pts=[near[0],near[1],far[1],far[0]];fit();note='';provisional=true;
+    models.forEach(m=>m.dispose());models=null;
+  }catch(e){note='机を見つけられませんでした。手を置くか、四隅をタップしてください';}
+  busy=false;
+}
+// 簡易位置姿勢追跡: 背景の特徴点から画面内の移動・回転・距離変化を推定する(本格的なSLAMではない)
+let anchor=null, moved=0;
+const small=new OffscreenCanvas(160,120), sg=small.getContext('2d',{willReadFrequently:true});
+function follow(hs){
+  const k=c.width/160, W=160, h=Math.round(c.height/k);
+  if(small.height!==h)small.height=h;
+  sg.drawImage(v,0,0,W,h);
+  const d=sg.getImageData(0,0,W,h).data, im=new Uint8Array(W*h);
+  for(let i=0;i<W*h;i++)im[i]=d[i*4+1];
+  const busyAt=(x,y)=>hs.some(lm=>lm.some(p=>Math.hypot(p.x*W-x,p.y*h-y)<12));
+  if(!anchor){
+    const list=[];
+    for(let cy=8;cy<h-28;cy+=20)for(let cx=8;cx<W-28;cx+=20){
+      let best=null,top=30;
+      for(let y=cy;y<cy+20;y+=2)for(let x=cx;x<cx+20;x+=2){const i=y*W+x,q=Math.min(Math.abs(im[i+2]-im[i-2]),Math.abs(im[i+2*W]-im[i-2*W]));if(q>top){top=q;best=[x,y];}}
+      if(best&&!busyAt(...best))list.push(best);
+    }
+    anchor={im,list,base:pts.map(p=>[p[0]/k,p[1]/k]),T:[1,0,0,0]};return;
+  }
+  const move=([a,b,x,y],[u,w])=>[a*u-b*w+x,b*u+a*w+y];
+  let m=[];
+  for(const p of anchor.list){
+    const [px,py]=move(anchor.T,p).map(Math.round);
+    if(px<9||py<9||px>W-10||py>h-10||busyAt(px,py))continue;
+    let best=1e9,at;
+    for(let dy=-5;dy<=5;dy++)for(let dx=-5;dx<=5;dx++){
+      let e=0;for(let y=-3;y<=3;y++)for(let x=-3;x<=3;x++)e+=Math.abs(anchor.im[(p[1]+y)*W+p[0]+x]-im[(py+dy+y)*W+px+dx+x]);
+      if(e<best){best=e;at=[px+dx,py+dy];}
+    }
+    if(best<49*18)m.push([p,at]);
+  }
+  let T;const tried=m.length;
+  for(const tol of [6,2.5]){
+    if(m.length<8)return;
+    const mean=j=>[0,1].map(i=>m.reduce((t,q)=>t+q[j][i],0)/m.length), P=mean(0), Q=mean(1);
+    let A=0,B=0,n=0;
+    for(const [p,q] of m){const x=p[0]-P[0],y=p[1]-P[1],u=q[0]-Q[0],w=q[1]-Q[1];A+=x*u+y*w;B+=x*w-y*u;n+=x*x+y*y;}
+    const a=A/n,b=B/n;T=[a,b,Q[0]-a*P[0]+b*P[1],Q[1]-b*P[0]-a*P[1]];
+    m=m.filter(([p,q])=>{const z=move(T,p);return Math.hypot(z[0]-q[0],z[1]-q[1])<tol;});
+  }
+  // 体や頭の動きに引っ張られないよう、目印の大半がそろって動いた時だけ信じる
+  if(m.length<8||m.length<tried*.6){moved=0;return;}
+  anchor.T=T;
+  const next=anchor.base.map(p=>move(T,p).map(x=>x*k));
+  const gap=Math.max(...next.map((p,i)=>Math.hypot(p[0]-pts[i][0],p[1]-pts[i][1])));
+  // 約10px以上のずれが続くまで鍵盤は固定
+  moved=gap>10?moved+1:0;
+  if(moved>=2){moved=0;
+    const a=homography(next,UV),b=homography(UV,next);if(a&&b){pts=next;H=a;Hi=b;}
+  }
+}
+// キャリブレーション: 静止時のぶれと打鍵の速さを測り、感度を決める
+let cal=null;
+function calibrate(){reset();nodBase=null;cal={step:0,t:0,v:[],noise:0};}
+function calStep(t){
+  const q=(a,r)=>a.length?[...a].sort((x,y)=>x-y)[a.length*r|0]:0;
+  if(cal.step===0){if(H){cal.step=1;cal.t=t;cal.v=[];}return'1/3 両手を机に置いて、そのまま';}
+  if(cal.step===1){
+    if(t-cal.t>5000){cal.noise=q(cal.v,.95);cal.step=2;cal.t=t;cal.v=[];}
+    return'2/3 手を置いたまま、動かさないで';
+  }
+  if(t-cal.t<20000)return`3/3 指を1本ずつ、いつもの強さで叩いて（あと${Math.ceil((20000-t+cal.t)/1000)}秒）`;
+  const peak=q(cal.v,.95);
+  if(peak>cal.noise*1.5&&peak>.3){
+    $('sens').value=Math.min(2.5,Math.max(.6,.7/Math.max(cal.noise*1.3,peak*.4)));
+    try{localStorage.setItem('sens',$('sens').value);}catch{}
+    note='キャリブ完了';
+  }else note='打鍵を測れませんでした。もう一度キャリブしてください';
+  cal=null;
+}
+// 上から見た図の画面: 指先の位置に合わせて絵の手を動かす
+function diagram(res){
+  const W=c.width,h=c.height;
+  res?.landmarks.forEach(lm=>{
+    const tips=[8,12,16,20].map((i,n)=>{const [x,y]=flat(...map(H,lm[i].x*W,lm[i].y*h));
+      return{n:n+1,x:Math.min(W*.96,Math.max(W*.04,x)),y:Math.min(h*.7,Math.max(h*.26,y))};});
+    const xs=tips.map(t=>t.x), mid=xs.reduce((a,b)=>a+b)/4, half=Math.max((Math.max(...xs)-Math.min(...xs))/2,W*.06)+W*.02;
+    g.fillStyle='#6b2f1a';g.strokeStyle='#e59a7e';g.lineWidth=2;
+    g.beginPath();g.roundRect(mid-half,h*.76,half*2,h*.17,W*.03);g.fill();g.stroke();
+    const down=new Set();state.forEach(st=>{if(Math.hypot(st.w[0]-lm[0].x*W,st.w[1]-lm[0].y*h)<W*.05)st.fingers.forEach((f,i)=>f.voice&&down.add(i));});
+    g.lineCap='round';g.lineWidth=W*.028;
+    tips.forEach(t=>{g.strokeStyle=down.has(t.n)?'#2f8bff':'#c8623a';g.beginPath();g.moveTo(t.x,h*.78);g.lineTo(t.x,t.y);g.stroke();});
+    g.lineCap='butt';
+  });
+  g.font=`${W*.03}px system-ui`;g.textAlign='center';g.textBaseline='middle';
+  [[0,0],[8,0],[8,1],[0,1]].forEach((q,i)=>{const [x,y]=flat(...q);g.fillStyle='#234f42';g.beginPath();g.arc(x,y,W*.028,0,7);g.fill();g.fillStyle='#bfe8da';g.fillText(i+1,x,y);});
+  g.fillStyle='#c8c8c8';g.fillText('低い音',W*.14,h*.69);g.fillText('高い音',W*.86,h*.69);
+}
+// 音合わせ: 低いドと高いドを実際に叩いた位置へ、鍵盤の左右を合わせる
+let three=false, floor=null, touch=null;
+const side=lm=>lm[0].x<.5?0:1;
+const above=(lm,f)=>floor?.[side(lm)]&&lm.p3?lm.p3[f][1]-floor[side(lm)][f]:null;
+// 接触合わせ: 机に置いた指の推定高さを、左右の手と指ごとにゼロにする
+function touchStep(lms,t){
+  lms.forEach(lm=>lm.p3&&lm.p3.forEach((q,f)=>(touch.v[side(lm)*5+f]??=[]).push(q[1])));
+  if(t-touch.t<8000)return'両手を机に置いて、全部の指先を付けたまま';
+  floor=[0,1].map(h=>{const a=[0,1,2,3,4].map(f=>touch.v[h*5+f]);
+    return a.every(x=>x?.length>10)?a.map(x=>x.sort((m,n)=>m-n)[x.length>>1]):null;});
+  note=floor.some(Boolean)?'接触合わせ完了':'手を測れませんでした。もう一度行ってください';
+  touch=null;
+}
+// 3次元推定: 実寸の机面からカメラの姿勢を出し、手の立体形状をその空間に置く
+function cameraPose(){
+  const Q=homography(UV.map(([u,w])=>[u*23.5,w*150]),pts);if(!Q)return null;
+  const cx=c.width/2,cy=c.height/2;
+  const col=j=>[Q[j]-cx*Q[6+j],Q[3+j]-cy*Q[6+j],Q[6+j]];
+  const a=col(0),b=col(1),t=col(2);
+  let f2=-(a[0]*b[0]+a[1]*b[1])/(a[2]*b[2]);
+  const f=f2>(c.width*.4)**2&&f2<(c.width*2)**2?Math.sqrt(f2):c.width*.8;
+  const K=v=>[v[0]/f,v[1]/f,v[2]], A=K(a),B=K(b),T=K(t);
+  let l=2/(Math.hypot(...A)+Math.hypot(...B));if(T[2]<0)l=-l;
+  const m=v=>v.map(x=>x*l), x=m(A), y=m(B), o=m(T);
+  const z=[x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]];
+  const up=z[0]*o[0]+z[1]*o[1]+z[2]*o[2]<0?1:-1;
+  return{f,cx,cy,x,y,z:z.map(v=>v*up),o};
+}
+function hand3D(cam,lm,world){
+  const M=[[0,0,0,0],[0,0,0,0],[0,0,0,0]], W=world.map(p=>[p.x*1000,p.y*1000,p.z*1000]);
+  lm.forEach((p,i)=>{const d=[p.x*c.width-cam.cx,p.y*c.height-cam.cy];
+    for(let k=0;k<2;k++){const q=[0,0,-d[k]];q[k]=cam.f;const rhs=d[k]*W[i][2]-cam.f*W[i][k];
+      for(let a=0;a<3;a++){for(let b=0;b<3;b++)M[a][b]+=q[a]*q[b];M[a][3]+=q[a]*rhs;}}});
+  for(let j=0;j<3;j++)for(let n=0;n<3;n++)if(n!==j){const g_=M[n][j]/M[j][j];for(let k=j;k<4;k++)M[n][k]-=g_*M[j][k];}
+  const T=M.map((m,j)=>m[3]/m[j]);
+  return W.map(P=>{const d=P.map((v,i)=>v+T[i]-cam.o[i]), dot=a=>a[0]*d[0]+a[1]*d[1]+a[2]*d[2];return[dot(cam.x),dot(cam.y),dot(cam.z)];});
+}
+function draw3D(lms){
+  if(!three||!H||!real)return;
+  const W=c.width,h=c.height, x0=W*.05,w=W*.9,base=h*.33,top=h*.13;
+  g.fillStyle='rgba(16,21,28,.8)';g.fillRect(x0,top,w,h*.23);
+  g.strokeStyle='#f2c14e';g.lineWidth=3;g.beginPath();g.moveTo(x0,base);g.lineTo(x0+w,base);g.stroke();
+  g.font=`${W*.025}px system-ui`;g.textAlign='center';g.textBaseline='bottom';g.fillStyle='#fff';
+  g.fillText('正面から見た指の高さ（推定mm）',W/2,top+W*.035);
+  lms.forEach(lm=>lm.p3?.forEach(([X,Z],f)=>{const z=above(lm,f)??Z;
+    const px=x0+w*Math.min(1,Math.max(0,X/188)), py=base-(base-top-W*.07)*Math.min(1,Math.max(0,z/100));
+    g.fillStyle=floor&&z<=+$('tol').value?'#3ddc84':'#7fe0d0';g.beginPath();g.arc(px,py,W*.009,0,7);g.fill();g.fillStyle='#fff';g.fillText(Math.round(z),px,py-W*.01);}));
+}
+let align=null, a4=false, real=false, tape=null;
+// メジャー: 実寸合わせした机の面で、2点間の距離を測る
+function drawTape(){
+  if(!tape||!H||!real||big)return;
+  g.strokeStyle=g.fillStyle='#ff4fa3';g.lineWidth=3;
+  if(tape.length===2)line(tape);
+  tape.forEach(p=>{g.beginPath();g.arc(...show(p),c.width*.009,0,7);g.fill();});
+  if(tape.length<2)return;
+  const [a,b]=tape.map(p=>map(H,...p)), mm=Math.hypot((a[0]-b[0])*23.5,(a[1]-b[1])*150);
+  const [x,y]=show([(tape[0][0]+tape[1][0])/2,(tape[0][1]+tape[1][1])/2]), text=`約${(mm/10).toFixed(1)}cm`;
+  g.font=`${c.width*.045}px system-ui`;g.textAlign='center';g.textBaseline='bottom';
+  g.lineWidth=4;g.strokeStyle='#000';g.strokeText(text,x,y-6);g.fillStyle='#fff';g.fillText(text,x,y-6);
+}
+function fromA4(){
+  const Q=homography([[0,0],[297,0],[297,210],[0,210]],pts);
+  if(!Q){reset();return;}
+  pts=UV.map(([u,w])=>map(Q,54.5+u*23.5,30+w*150));
+  fit();a4=false;real=true;note='実寸の鍵盤を置きました。用紙は外せます';
+}
+function alignTap(u,t){
+  if(t-align.t<700)return;
+  align.t=t;align.us.push(u);
+  if(align.us.length<2)return;
+  const [a,b]=align.us;align=null;
+  if(b-a<3){note='2つのドが近すぎます。もう一度音合わせしてください';return;}
+  const k=real?1:7/(b-a), next=UV.map(([x,y])=>map(Hi,real?(a+b)/2+x-4:a+(x-.5)/k,y));
+  pts=next;fit();note='音合わせ完了';
+}
+// おまかせ合わせ: 紙を自動で見つけ、接触と感度の測定まで順に進める
+let wiz=null, said='';
+function say(text){
+  const key=text.replace(/（.*?）/g,'');
+  if(key===said)return;said=key;
+  if(!window.speechSynthesis)return;
+  speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(key);u.lang='ja-JP';speechSynthesis.speak(u);
+}
+function startWizard(){reset();note='';nodBase=null;wiz={step:'hands',t:performance.now(),hit:0,last:null};}
+function findPaper(){
+  const W=160,h=Math.round(c.height*W/c.width);
+  if(small.height!==h)small.height=h;
+  sg.drawImage(v,0,0,W,h);
+  const d=sg.getImageData(0,0,W,h).data, lum=new Uint8Array(W*h);
+  for(let i=0;i<W*h;i++)lum[i]=(d[i*4]+d[i*4+1]+d[i*4+2])/3;
+  const th=Math.max(110,[...lum].sort((a,b)=>a-b)[W*h*.98|0]*.8), seen=new Uint8Array(W*h);
+  let best=[];
+  for(let s0=0;s0<W*h;s0++){
+    if(seen[s0]||lum[s0]<th)continue;
+    const q=[s0];seen[s0]=1;
+    for(let n=0;n<q.length;n++){const i=q[n];for(const j of[i-1,i+1,i-W,i+W])if(j>=0&&j<W*h&&!seen[j]&&lum[j]>=th&&Math.abs(j%W-i%W)<2){seen[j]=1;q.push(j);}}
+    if(q.length>best.length)best=q;
+  }
+  if(best.length<W*h*.06||best.length>W*h*.7)return null;
+  const P=best.map(i=>[i%W,i/W|0]);
+  const ext=f=>P.reduce((a,b)=>f(b)>f(a)?b:a);
+  const Q=[ext(([x,y])=>-x-y),ext(([x,y])=>x-y),ext(([x,y])=>x+y),ext(([x,y])=>y-x)];
+  const area=Math.abs(Q.reduce((a,p,i)=>a+p[0]*Q[(i+1)%4][1]-Q[(i+1)%4][0]*p[1],0))/2;
+  const fill=best.length/area;
+  return fill>.85&&fill<1.2?Q.map(([x,y])=>[x*c.width/W,y*c.height/h]):null;
+}
+function runGuide(lms,t){
+  if(wiz.step==='paper'){
+    if(frame%5===0){
+      const q=findPaper();
+      wiz.hit=q&&wiz.last&&q.every((p,i)=>Math.hypot(p[0]-wiz.last[i][0],p[1]-wiz.last[i][1])<c.width*.02)?wiz.hit+1:0;
+      wiz.last=q;
+      wiz.hist=wiz.hit?[...(wiz.hist??[]),q]:[];
+      if(wiz.hit>=15){
+        const order=(a,b)=>[a,b].sort((m,n)=>show(m)[0]-show(n)[0]);
+        const mid=a=>a.sort((m,n)=>m-n)[a.length>>1];
+        const m4=q.map((_,i)=>[mid(wiz.hist.map(h=>h[i][0])),mid(wiz.hist.map(h=>h[i][1]))]);
+        const near=order(m4[0],m4[1]), far=order(m4[3],m4[2]);
+        pts=[near[0],near[1],far[1],far[0]];fromA4();
+        if(wiz){wiz.step='hands';wiz.t=t;}
+        return'紙を見つけました';
+      }
+    }
+    if(t-wiz.t>45000){a4=false;wiz.step='hands';wiz.t=t;}
+    return'机にエー4の白い紙を横向きに置いてください';
+  }
+  if(wiz.step==='hands'){
+    if(H&&lms.length&&t-wiz.t>7000){
+      if(real){floor=null;touch={t,v:[]};wiz.step='touch';}
+      else{cal={step:1,t,v:[],noise:0};wiz.step='cal';}
+    }
+    return real?'紙を外して、両手を机に置いてください':'両手を机に置いて、止めてください';
+  }
+  if(wiz.step==='touch'){
+    if(touch)return touchStep(lms,t)??'接触を覚えました';
+    cal={step:1,t,v:[],noise:0};wiz.step='cal';
+  }
+  if(cal)return calStep(t)??'準備できました';
+  wiz=null;note='合わせ完了。弾けます';say(note);
+}
+function loop(now,meta){
+  if(c.width!==v.videoWidth){c.width=v.videoWidth;c.height=v.videoHeight;reset();}
+  if(matchMedia('(orientation:portrait)').matches){reset();v.requestVideoFrameCallback(loop);return;}
+  const t=performance.now(), res=hands.detectForVideo(v,t), seen=new Set();
+  const found=track(res.landmarks,t), lms=found.map(h=>h.lm);
+  if(((!H&&!pts.length)||provisional)&&!busy&&!a4)auto(lms,t);
+  if(H&&drag<0&&frame%10===1)follow(lms);
+  const cam=H&&real&&cameraPose();
+  if(cam)lms.forEach((lm,n)=>{const w=res.worldLandmarks[n];if(!w)return;const P=hand3D(cam,lm,w);lm.p3=TIPS.map(i=>[P[i][0],P[i][2]]);});
+  if(H&&drag<0)found.forEach(h=>press(h.lm,h.id,t,seen));
+  for(const [k,s] of state)if(!seen.has(k)){s.fingers.forEach(f=>release(f.voice));state.delete(k);}
+  if(frame++%8===0){const f=face.detectForVideo(v,t+.1).faceLandmarks[0];if(f)nod(f,t);}
+  const wg=wiz&&runGuide(lms,t);if(wg)say(wg);
+  const guide=wg||(touch&&touchStep(lms,t))||(cal&&calStep(t))||(align&&`人差し指で${align.us.length?'右端の高いド':'左端の低いド'}を叩いて`);
+  draw({landmarks:lms});drawTape();draw3D(lms);
+  const name=m=>['ド','ド#','レ','レ#','ミ','ファ','ファ#','ソ','ソ#','ラ','ラ#','シ'][m%12]+(m>=72?'(高)':'');
+  const under=H?lms.map((lm,n)=>`手${n+1}: `+TIPS.map((i,f)=>{const m=noteAt(...map(H,lm[i].x*c.width,lm[i].y*c.height));return'親人中薬小'[f]+(m===null?'−':name(m));}).join(' ')):[];
+  const playing=[];state.forEach(h=>h.fingers.forEach(f=>f.voice&&playing.push(name(f.voice.note))));
+  $('res').textContent=`鍵盤${H?'あり':'なし'}／手${lms.length}本／音 ${playing.join(' ')||'−'}${under.length?'／'+under.join('／'):''}`;
+  lat=lat*.9+(performance.now()-(meta?.captureTime??t))*.1;
+  $('msg').textContent=guide?guide:H?`${note?note+'／':''}${provisional?'手を机に置いて1秒で面を合わせます／':''}丸をドラッグで調整／遅れ 約${lat|0}ms ${sustain?'／ペダル中':''}`:a4?`A4用紙を横向きに置き「${NAMES[pts.length]}」の角をタップ`:pts.length?`次は「${NAMES[pts.length]}」をタップ`:note||'手を机に置いて1秒止めると鍵盤が出ます（四隅タップでも可）';
+  if(!guide&&H&&!$('bar').classList.contains('open'))$('msg').textContent=tape?note:sustain?'ペダル中':'弾けます';
+  v.requestVideoFrameCallback(loop);
+}
+function reset(){state.forEach(s=>s.fingers.forEach(f=>release(f.voice)));state.clear();pts=[];H=Hi=null;tracks=[];rest=null;drag=-1;provisional=false;anchor=null;align=null;a4=false;real=false;tape=null;floor=touch=null;wiz=null;$('tape').textContent='メジャー';}
+$('cal').onclick=calibrate;
+$('set').onclick=()=>{const on=$('bar').classList.toggle('open');document.body.classList.toggle('dbg',on);$('set').textContent=on?'閉じる':'設定';};
+$('wz').onclick=()=>{if(!busy){cal=align=null;startWizard();}};
+$('tch').onclick=()=>{if(!real){note='先に「実寸合わせ」をしてください';return;}cal=align=null;note='';floor=null;touch={t:performance.now(),v:[]};};
+$('d3').onclick=()=>{three=!three;if(three&&!real)note='3D表示は先に「実寸合わせ」をしてください';};
+$('chd').onclick=()=>{chord=!chord;$('chd').textContent=chord?'和音オン':'和音オフ';};
+$('tape').onclick=()=>{
+  if(tape){tape=null;note='';}
+  else if(H&&real){tape=[];big=0;$('view').textContent='鍵盤画面';note='机の上の2点をタップ';}
+  else note='先に「実寸合わせ」をしてください';
+  $('tape').textContent=tape?'測定終了':'メジャー';
+};
+$('a4').onclick=()=>{if(busy)return;cal=null;note='';if(big){big=0;$('view').textContent='鍵盤画面';}reset();a4=true;};
+$('ali').onclick=()=>{if(!H){note='先に鍵盤を置いてください';return;}cal=null;provisional=false;note='';align={us:[],t:0};};
+try{$('sens').value=localStorage.getItem('sens')??1.2;}catch{}
+$('redo').onclick=()=>{cal=null;note='';reset();};
+$('desk').onclick=findDesk;
+$('view').onclick=()=>{big=(big+1)%3;drag=-1;$('view').textContent=['鍵盤画面','図の画面','カメラ画面'][big];};
+$('mir').onclick=()=>{mirror=!mirror;reset();};
+$('flip').onclick=()=>{flip=!flip;};
+function at(e){
+  const r=c.getBoundingClientRect(), k=Math.min(r.width/c.width,r.height/c.height);
+  return show([(e.clientX-r.left-(r.width-c.width*k)/2)/k,(e.clientY-r.top-(r.height-c.height*k)/2)/k]);
+}
+c.onpointerdown=e=>{
+  if(busy||(big&&H))return;
+  const q=at(e);
+  if(tape&&H&&real){if(tape.length===2)tape=[];tape.push(q);return;}
+  if(H){
+    drag=pts.findIndex(p=>Math.hypot(p[0]-q[0],p[1]-q[1])<c.width*.07);
+    if(drag>=0){real=false;provisional=false;c.setPointerCapture(e.pointerId);state.forEach(x=>x.fingers.forEach(f=>release(f.voice)));state.clear();}
+    return;
+  }
+  pts.push(q);
+  if(pts.length===4){if(a4)fromA4();else{fit();if(!H)reset();}}
+};
+c.onpointermove=e=>{if(drag>=0){pts[drag]=at(e);fit();}};
+c.onpointerup=c.onpointercancel=()=>{drag=-1;anchor=null;};
+
+$('go').onclick=async()=>{
+  $('go').disabled=true;$('s').textContent='カメラと手の認識を準備しています…';
+  try{
+    ac=new AudioContext({latencyHint:'interactive'});await ac.resume();say('準備しています');
+    [...WHITE,...Object.values(BLACK)].forEach(pluck);
+    v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480},frameRate:{ideal:60}}});
+    await v.play();
+    const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const V=await import(base+'/vision_bundle.mjs');
+    const files=await V.FilesetResolver.forVisionTasks(base+'/wasm');
+    const model=n=>({baseOptions:{modelAssetPath:`https://storage.googleapis.com/mediapipe-models/${n}/float16/1/${n.split('/')[1]}.task`,delegate:'GPU'},runningMode:'VIDEO'});
+    hands=await V.HandLandmarker.createFromOptions(files,{...model('hand_landmarker/hand_landmarker'),numHands:2,minHandDetectionConfidence:.5,minHandPresenceConfidence:.6,minTrackingConfidence:.6});
+    face=await V.FaceLandmarker.createFromOptions(files,model('face_landmarker/face_landmarker'));
+    $('start').remove();$('bar').hidden=false;
+    startWizard();
+    v.requestVideoFrameCallback(loop);
+  }catch(e){
+    $('s').textContent='始められませんでした。httpsで開き、カメラを許可して、通信を確認してから再読み込みしてください。（'+e.message+'）';
+  }
+};
+</script></body></html>
