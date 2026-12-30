@@ -14,11 +14,11 @@ button{font:inherit;padding:12px 28px;border:0;border-radius:6px;background:var(
 @media (orientation:portrait){#rot{display:grid}}
 #res{position:fixed;left:8px;right:8px;bottom:calc(6px + env(safe-area-inset-bottom));text-align:center;text-shadow:0 1px 3px #000;pointer-events:none}
 #bar:not(.open)>:not(#msg):not(#set):not(#flip){display:none}
-#a4,#tape,#d3,#tch,label:has(#tol){display:none!important}
+#desk,#a4,#tape,#d3,#tch,label:has(#tol){display:none!important}
 body:not(.dbg) #res{display:none}
 </style></head><body>
 <canvas id="c"></canvas>
-<div id="bar" hidden><span id="msg"></span><label>感度 <input id="sens" type="range" min="0.4" max="3" step="0.05" value="1.2" style="width:80px"></label><button id="view">鍵盤画面</button><button id="flip">上下反転</button><button id="mir">左右反転</button><button id="wz">おまかせ合わせ</button><button id="tch">接触合わせ</button><label>接触mm <input id="tol" type="range" min="5" max="40" value="20" style="width:70px"></label><button id="d3">3D高さ</button><button id="chd">和音オフ</button><button id="tape">メジャー</button><button id="a4">実寸合わせ</button><button id="ali">音合わせ</button><button id="cal">キャリブ</button><button id="desk">机を検出</button><button id="set">設定</button><button id="redo">置き直す</button></div>
+<div id="bar" hidden><span id="msg"></span><label>感度 <input id="sens" type="range" min="0.4" max="3" step="0.05" value="1.2" style="width:80px"></label><label>机の傾き <input id="aT" type="range" min="-25" max="25" value="0" style="width:90px"></label><label>向き <input id="aR" type="range" min="-30" max="30" value="0" style="width:90px"></label><label>大きさ <input id="aS" type="range" min="60" max="150" value="100" style="width:90px"></label><button id="view">鍵盤画面</button><button id="flip">上下反転</button><button id="mir">左右反転</button><button id="wz">おまかせ合わせ</button><button id="tch">接触合わせ</button><label>接触mm <input id="tol" type="range" min="5" max="40" value="20" style="width:70px"></label><button id="d3">3D高さ</button><button id="chd">和音オフ</button><button id="tape">メジャー</button><button id="a4">実寸合わせ</button><button id="ali">音合わせ</button><button id="cal">キャリブ</button><button id="desk">机を検出</button><button id="set">設定</button><button id="redo">置き直す</button></div>
 <div id="res"></div>
 <div id="start"><p id="s">スマホを手の奥に横向きで立てて、机で弾きます。</p><button id="go">開始</button></div>
 <div id="rot">スマホを横向きにしてください。</div>
@@ -175,8 +175,9 @@ function draw(res){
     state.forEach(h=>h.fingers.forEach((f,i)=>{if(f.voice)on.set(f.voice.note,Math.max(f.voice.k,on.get(f.voice.note)??0));}));
     const over=new Set();
     res?.landmarks.forEach(lm=>TIPS.forEach(i=>over.add(noteAt(...map(H,lm[i].x*c.width,lm[i].y*c.height)))));
-    const key=(x0,x1,w0,fill,m)=>{
-      g.beginPath();[q(x0,w0),q(x1,w0),q(x1,1),q(x0,1)].forEach((p,i)=>g[i?'lineTo':'moveTo'](...p));g.closePath();
+    const top=desk?.deep??1;
+    const key=(x0,x1,w0,fill,m)=>{if(!front&&w0>=top)return;const w1=front?1:top;
+      g.beginPath();[q(x0,w0),q(x1,w0),q(x1,w1),q(x0,w1)].forEach((p,i)=>g[i?'lineTo':'moveTo'](...p));g.closePath();
       g.fillStyle=fill;g.fill();
       if(over.has(m)&&!on.has(m)){g.fillStyle='rgba(0,120,255,.18)';g.fill();}
       if(on.has(m)){g.fillStyle=`rgba(0,120,255,${.3+.65*on.get(m)})`;g.fill();}
@@ -186,7 +187,7 @@ function draw(res){
     WHITE.forEach((m,i)=>key(i,i+1,0,big===2?'#5c3a14':front?'rgba(255,255,255,.92)':'rgba(255,255,255,.45)',m));
     for(const b in BLACK)key(+b-.29,+b+.29,.37,big===2?'#444':'rgba(0,0,0,.6)',BLACK[b]);
   }
-  if(!front)pts.forEach(p=>{g.fillStyle='#f2c14e';g.beginPath();g.arc(...show(p),c.width*.013,0,7);g.fill();});
+  if(!front&&!desk)pts.forEach(p=>{g.fillStyle='#f2c14e';g.beginPath();g.arc(...show(p),c.width*.013,0,7);g.fill();});
   if(front&&big===2){diagram(res);return;}
   g.strokeStyle='#7fe0d0';
   if(H)res?.landmarks.forEach(lm=>TIPS.forEach(i=>{const p=[lm[i].x*c.width,lm[i].y*c.height];
@@ -239,16 +240,16 @@ function auto(list,t){
 let up=null, desk=null, slide=null, tilt=null;
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2], unit=a=>{const l=Math.hypot(...a);return a.map(x=>x/l);};
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
-let fk=.78;                                      // 画角。最初は一般的な値、合わせで求め直す
+let fk=.72;                                      // 画角。最初は一般的な値、合わせで求め直す
 const focal=()=>c.width*fk;
 const ray=(x,y)=>[(x-c.width/2)/focal(),(y-c.height/2)/focal(),1];
 const proj=p=>[p[0]/p[2]*focal()+c.width/2,p[1]/p[2]*focal()+c.height/2];
 function onTilt(e){
   if(e.beta===null||e.gamma===null)return;
-  const R=Math.PI/180,b=e.beta*R,k=e.gamma*R,a=(screen.orientation?.angle??window.orientation??0)*R;
+  const R=Math.PI/180,b=e.beta*R,k=e.gamma*R;
   const U=[-Math.cos(b)*Math.sin(k),Math.sin(b),Math.cos(b)*Math.cos(k)];   // 真上の向き(本体基準)
-  const right=U[0]*Math.cos(a)-U[1]*Math.sin(a), top=U[0]*Math.sin(a)+U[1]*Math.cos(a);
-  const q=[-right,-top,U[2]];
+  // 映像は必ず正立で届くので、4方向のうち真上が映像の上に来るものを使う(向きの報告値は環境で違うため)
+  const q=[[1,0],[0,1],[-1,0],[0,-1]].map(([x,y])=>[-(U[0]*x-U[1]*y),-(U[0]*y+U[1]*x),U[2]]).reduce((m,n)=>n[1]<m[1]?n:m);
   up=up?unit(up.map((x,i)=>x+(q[i]-x)*.15)):q;
 }
 // 手の立体形状(実寸)を、画像の21点に合う距離へ置く
@@ -279,60 +280,73 @@ function downAt(p){
 }
 // センサーが使えない時: 机の上を滑らせた指先に平面を当てはめる
 function fitPlane(P){
-  let use=P,a;
-  for(let r_=0;r_<4;r_++){
-    if(use.length<60)return null;
-    const M=[[0,0,0,0],[0,0,0,0],[0,0,0,0]];
-    for(const p of use){const q=[p[0],p[2]/3,100];for(let j=0;j<3;j++){for(let k=0;k<3;k++)M[j][k]+=q[j]*q[k];M[j][3]+=q[j]*p[1];}}
-    for(let j=0;j<3;j++)for(let n=0;n<3;n++)if(n!==j){const f=M[n][j]/M[j][j];for(let k=j;k<4;k++)M[n][k]-=f*M[j][k];}
-    a=M.map((m,j)=>m[3]/m[j]);
-    const e=p=>Math.abs(a[0]*p[0]+a[1]*p[2]/3+a[2]*100-p[1]), lim=2.5*mid(use.map(e))+1;
-    use=use.filter(p=>e(p)<lim);
+  if(P.length<60)return null;
+  const Q=P.filter((_,i)=>i%Math.ceil(P.length/500)===0);
+  let best=null;
+  for(let a=-25;a<=65;a+=1){
+    const n=[0,-Math.cos(a/57.3),-Math.sin(a/57.3)], h=Q.map(p=>-dot(n,p)), d=mid(h), e=mid(h.map(x=>Math.abs(x-d)));
+    if(d>12&&(!best||e<best.e))best={n,e};
   }
-  return unit([a[0],-1,a[1]/3]);
+  return best?.n??null;
 }
 // 机の上を滑らせた手すべてから、画角と机までの距離をまとめて求める
 // (正しい画角なら、手前でも奥でも指先の高さがそろう)
 function solveDesk(log,n0){
   const tipsAt=k=>{fk=k;return log.flatMap(lm=>{const p=handCam(lm);return p?[8,12,16,20].map(i=>p[i]):[];});};
   let best=null;
-  // 手の動きだけから出した面と、センサーの面が大きく食い違う時はセンサーを使わない
-  if(n0){const m=fitPlane(tipsAt(.78));if(m&&dot(m,n0)<.9)n0=null;}
-  if(n0)for(let k=.6;k<=1.05;k+=.025){
+  if(n0)for(let k=.62;k<=.96;k+=.02){
     const h=tipsAt(k).map(p=>-dot(n0,p));if(h.length<200)break;
-    const d=mid(h), e=mid(h.map(x=>Math.abs(x-d)))/d+Math.abs(k-.78)*.02;
+    const d=mid(h), e=mid(h.map(x=>Math.abs(x-d)))/d+Math.abs(k-.72)*.04;
     if(!best||e<best.e)best={n:n0,d,k,e,sensor:true};
   }
   if(!best){
-    const P=tipsAt(.78), n=fitPlane(P);
-    if(n&&n[1]<-.25)best={n,d:mid(P.map(p=>-dot(n,p))),k:.78,sensor:false};
+    const P=tipsAt(.72), n=fitPlane(P);
+    if(n&&n[1]<-.25)best={n,d:mid(P.map(p=>-dot(n,p))),k:.72,sensor:false};
   }
-  fk=best?.k??.78;
+  fk=best?.k??.72;
   return best;
 }
 // 止まっている手から机の面を決め、実寸の鍵盤をその面に置く
+let lastLog=null;
+const adj={tilt:0,turn:0,size:100};
 function placeOnDesk(log){
-  const n=slide?.n;if(!n)return false;
+  if(!slide?.n)return false;
+  lastLog=log;
+  const T=adj.tilt/57.3, m=slide.n, n=[m[0],m[1]*Math.cos(T)-m[2]*Math.sin(T),m[1]*Math.sin(T)+m[2]*Math.cos(T)];
   const hs=[];log.forEach(q=>q.lms.forEach(lm=>{const p=handCam(lm);if(p)TIPS.forEach((i,f)=>hs.push({k:sideOf(lm)*5+f,f,h:-dot(n,p[i])}));}));
-  const main=hs.filter(q=>q.f);if(main.length<40)return false;
-  const d=slide.d, here=mid(main.map(q=>q.h));if(d<40||d>700||Math.abs(here-d)>d*.35)return false;
+  const main=hs.filter(q=>q.f);if(main.length<20)return false;
+  const here=mid(main.map(q=>q.h)), base=adj.tilt?here:slide.d;
+  const d=Math.max(12,Math.min(900,Math.abs(here-base)>base*.35?(here+base)/2:base))/(adj.size/100);
   const D={...axes(n,d),zero:{},tol:0};
-  const tips=log[0].lms.map((_,a)=>[8,12,16,20].map(i=>onDesk(D,mid(log.map(q=>q.lms[a][i].x))*c.width,mid(log.map(q=>q.lms[a][i].y))*c.height)));
-  if(tips.flat().some(q=>!q))return false;
-  tips.sort((a,b)=>a[0][0]-b[0][0]);
+  let raw=log[0].lms.map((_,a)=>[8,12,16,20].map(i=>onDesk(D,mid(log.map(q=>q.lms[a][i].x))*c.width,mid(log.map(q=>q.lms[a][i].y))*c.height)));
+  if(raw.flat().some(q=>!q))return false;
+  // 両手を結ぶ線は机の手前の縁と平行なので、鍵盤の向きもそれに合わせる
+  let turn=0;
+  const mean=h=>[0,1].map(k=>h.reduce((x,q)=>x+q[k],0)/h.length);
+  if(raw.length===2){let [a,b]=raw.map(mean);if(a[0]>b[0])[a,b]=[b,a];if(b[0]-a[0]>70)turn=Math.atan2(b[1]-a[1],b[0]-a[0]);if(Math.abs(turn)>.45)turn=0;}
+  turn+=adj.turn/57.3;
+  const C=Math.cos(turn),S=Math.sin(turn),[X,Y]=[D.ux,D.uy];
+  D.ux=X.map((x,i)=>x*C+Y[i]*S);D.uy=Y.map((y,i)=>y*C-X[i]*S);
+  const tips=raw.map(h=>h.map(([x,y])=>[x*C+y*S,y*C-x*S])).sort((a,b)=>a[0][0]-b[0][0]);
   const xs=tips.flat().map(q=>q[0]), span=Math.max(...xs)-Math.min(...xs);
-  if(span>345)return false;
   setKeys(span>175);
+  // 鍵の大きさは本物と同じ(白鍵 幅23.5mm・奥行150mm)
   const {first,w}=fitKeys(tips,23.5,1), y0=Math.max(...tips.flat().map(q=>q[1]))-150*.24;
-  const quad=UV.map(([a,b])=>deskPoint(D,first+a*w,y0+b*150));
-  if(quad.some(p=>p[2]<20)){setKeys(false);return false;}
-  pts=quad.map(proj);
+  let deep=150;while(deep>60&&UV.some(([a,b])=>deskPoint(D,first+a*w,y0+b*deep)[2]<25))deep-=5;
+  // カメラに近すぎて全部は映らない時も、比率は変えずに四隅だけ計算する
+  const quad=UV.map(([a,b])=>deskPoint(D,first+a*w,y0+b*deep));
+  if(quad.some(p=>p[2]<15)){setKeys(false);return false;}
+  const near=quad.map(proj), h1=homography(near,UV.map(([a,b])=>[a,b*deep/150])), back=UV.map(([a,b])=>[a,b*deep/150]);
+  // 認識される指先の点は机から約7mm上にある。判定はその高さ、表示は机の面そのもので行う
+  const low={...D,d:d+7}, floorQuad=UV.map(([a,b])=>proj(deskPoint(low,first+a*w,y0+b*deep)));
+  const M=homography(back,floorQuad);if(!M||!h1)return false;
   for(let k=0;k<10;k++){const v=hs.filter(q=>q.k===k).map(q=>d-q.h);D.zero[k]=v.length?mid(v):d-here;}
-  // 高さのぶれが大きい時は、高さを鳴らす条件に使わない
   const noise=mid(hs.map(q=>Math.abs(d-q.h-D.zero[q.k])));
-  D.tol=noise<7?Math.max(14,noise*5):0;
-  desk=D;tilt=null;fit();return true;
+  D.tol=noise<7?Math.max(14,noise*5):0;              // 高さのぶれが大きい時は、鳴らす条件に使わない
+  pts=floorQuad;desk=D;tilt=null;H=h1;Hi=M;anchor=null;D.deep=deep/150;
+  return true;
 }
+function retouch(){if(desk&&lastLog){const b=big;placeOnDesk(lastLog);big=b;}}
 // 指先が白鍵の真ん中に来る横位置を探す
 function fitKeys(tips,base,kmax){
   const xs=tips.flat().map(q=>q[0]), lo=Math.min(...xs), hi=Math.max(...xs), N=WHITE.length;
@@ -579,7 +593,7 @@ function alignTap(u,t){
   if(align.us.length<2)return;
   const [a,b]=align.us;align=null;
   if(b-a<3){note='2つのドが近すぎます。もう一度音合わせしてください';return;}
-  const k=real?1:(WHITE.length-1)/(b-a), next=UV.map(([x,y])=>map(Hi,real?(a+b)/2+x-4:a+(x-.5)/k,y));
+  const k=real||desk?1:(WHITE.length-1)/(b-a), next=UV.map(([x,y])=>map(Hi,real||desk?(a+b)/2+x-WHITE.length/2:a+(x-.5)/k,y));
   pts=next;fit();note='音合わせ完了';
 }
 // おまかせ合わせ: 紙を自動で見つけ、接触と感度の測定まで順に進める
@@ -590,7 +604,7 @@ function say(text){
   if(!window.speechSynthesis)return;
   speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(key);u.lang='ja-JP';speechSynthesis.speak(u);
 }
-function startWizard(){reset();note='';nodBase=null;scan={dots:[],D:null,at:0,hits:[0,0]};slide=null;fk=.78;wiz={step:'slide',t:performance.now(),hit:0,last:null};}
+function startWizard(){reset();note='';nodBase=null;scan={dots:[],D:null,at:0,hits:[0,0]};slide=null;fk=.72;wiz={step:'slide',t:performance.now(),hit:0,last:null};}
 function findPaper(){
   const W=160,h=Math.round(c.height*W/c.width);
   if(small.height!==h)small.height=h;
@@ -626,7 +640,7 @@ function drawScan(lms,t){
       const some=slide.log.filter((_,i)=>i%Math.ceil(slide.log.length/60)===0);
       const P=some.flatMap(lm=>{const p=handCam(lm);return p?[8,12,16,20].map(i=>p[i]):[];});
       const n=up&&up[1]<-.25?up:fitPlane(P);
-      if(n&&n[1]<-.2){const d=mid(P.map(p=>-dot(n,p)));if(d>40&&d<700){const q=[0,1,2].map(i=>mid(P.map(p=>p[i])));scan.D={...axes(n,d),q};}}
+      if(n&&n[1]<-.2){const d=mid(P.map(p=>-dot(n,p)));if(d>12&&d<900){const q=[0,1,2].map(i=>mid(P.map(p=>p[i])));scan.D={...axes(n,d),q};}}
     }
   }else if(slide?.n&&scan.D&&!scan.D.done)scan.D={...axes(slide.n,slide.d),q:scan.D.q,done:t};
   const D=scan.D;
@@ -653,10 +667,10 @@ function drawScan(lms,t){
     g.fillStyle=i===now?'#fff':'#9aa4b0';g.fillText((i<now?'✓ ':'')+name,x+w/2,y-h*.035);});
   const info=[`手 ${lms.length}本`];if(bodyText(t))info.push(bodyText(t));
   if(sliding)info.push(`調べた点 ${slide.log.length*4}`);
-  if(D)info.push(`机の角度 ${Math.round(Math.asin(Math.min(1,Math.abs(D.n[2])))*57.3)}°`,`カメラの高さ 約${(D.d/10).toFixed(0)}cm`);
+  if(D)info.push(`机の角度 ${Math.round(Math.asin(Math.min(1,Math.abs(D.n[2])))*57.3)}°(${up?'センサー':'手から推定'})`,`カメラの高さ 約${(D.d/10).toFixed(0)}cm`);
   if(now===1&&!H)info.push(rest?.off?'手が動いています':rest?.log.length?'止まっています…':'手を探しています');
   if(now===3)info.push(`叩いた回数 ${scan.hits[0]}`);
-  g.fillStyle=lms.length?'#fff':'#ff9d7a';g.fillText(lms.length?info.join('　'):'手が見えていません。カメラに手を映してください',W/2,y+h*.065);
+  g.fillStyle=lms.length?'#fff':'#ff9d7a';g.fillText(lms.length?info.join('　'):'手が見えていません。カメラに手を映してください',W/2,y+h*.065,W*.95);
 }
 function runGuide(lms,t){
   if(wiz.step==='paper'){
@@ -764,9 +778,9 @@ function step(now,meta){
   const name=m=>['ド','ド#','レ','レ#','ミ','ファ','ファ#','ソ','ソ#','ラ','ラ#','シ'][m%12]+(m>=72?'(高)':m<60?'(低)':'');
   const under=H?lms.map((lm,n)=>`手${n+1}: `+TIPS.map((i,f)=>{const m=noteAt(...map(H,lm[i].x*c.width,lm[i].y*c.height));return'親人中薬小'[f]+(m===null?'−':name(m));}).join(' ')):[];
   const playing=[];state.forEach(h=>h.fingers.forEach(f=>f.voice&&playing.push(name(f.voice.note))));
-  $('res').textContent=`${desk?`3D 机の角度${Math.round(Math.asin(Math.min(1,Math.abs(desk.n[2])))*57.3)}° カメラの高さ${(desk.d/10).toFixed(0)}cm${slide?.sensor?'':'(角度は推定)'}`:'2D'}／鍵盤${H?'あり':'なし'}／手${lms.length}本／${bodyText(t)}／毎秒${Math.round(1000/gap)}枚／音 ${playing.join(' ')||'−'}${under.length?'／'+under.join('／'):''}`;
+  $('res').textContent=`${desk?`3D 机の角度${Math.round(Math.asin(Math.min(1,Math.abs(desk.n[2])))*57.3)}° カメラの高さ${((desk.d+7)/10).toFixed(0)}cm${slide?.sensor?'(センサー)':'(手から推定)'} 画角${fk.toFixed(2)}`:'2D'}／鍵盤${H?'あり':'なし'}／手${lms.length}本／${bodyText(t)}／毎秒${Math.round(1000/gap)}枚／音 ${playing.join(' ')||'−'}${under.length?'／'+under.join('／'):''}`;
   lat=lat*.9+(performance.now()-(meta?.captureTime??t))*.1;
-  $('msg').textContent=guide?guide:H?`${note?note+'／':''}${provisional?'手を机に置いて1秒で面を合わせます／':''}丸をドラッグで調整／遅れ 約${lat|0}ms ${sustain?'／ペダル中':''}`:a4?`A4用紙を横向きに置き「${NAMES[pts.length]}」の角をタップ`:pts.length?`次は「${NAMES[pts.length]}」をタップ`:note||'手を机に置いて1秒止めると鍵盤が出ます（四隅タップでも可）';
+  $('msg').textContent=guide?guide:H?`${note?note+'／':''}${provisional?'手を机に置いて1秒で面を合わせます／':''}${desk?'':'丸をドラッグで調整／'}遅れ 約${lat|0}ms ${sustain?'／ペダル中':''}${H&&!desk?'／平面を測れず2D表示です':''}`:a4?`A4用紙を横向きに置き「${NAMES[pts.length]}」の角をタップ`:pts.length?`次は「${NAMES[pts.length]}」をタップ`:note||'手を机に置いて1秒止めると鍵盤が出ます（四隅タップでも可）';
   if(!guide&&H&&!$('bar').classList.contains('open'))$('msg').textContent=tape?note:gap>50?'映像が遅いです。手元を明るくしてください':sustain?'ペダル中':'弾けます';
 }
 // 途中で問題が起きても映像と案内を止めない
@@ -778,6 +792,9 @@ function loop(now,meta){
 }
 function reset(){state.forEach(s=>s.fingers.forEach(f=>release(f.voice)));state.clear();pts=[];H=Hi=null;tracks=[];rest=null;drag=-1;provisional=false;anchor=null;align=null;a4=false;real=false;tape=null;floor=touch=null;wiz=null;desk=null;tilt=null;$('tape').textContent='メジャー';}
 $('cal').onclick=calibrate;
+try{Object.assign(adj,JSON.parse(localStorage.getItem('adj')??'{}'));}catch{}
+[['aT','tilt'],['aR','turn'],['aS','size']].forEach(([id,k])=>{$(id).value=adj[k];
+  $(id).oninput=()=>{adj[k]=+$(id).value;retouch();try{localStorage.setItem('adj',JSON.stringify(adj));}catch{}};});
 $('set').onclick=()=>{const on=$('bar').classList.toggle('open');document.body.classList.toggle('dbg',on);$('set').textContent=on?'閉じる':'設定';};
 $('wz').onclick=()=>{if(!busy){cal=align=null;startWizard();}};
 $('tch').onclick=()=>{if(!real){note='先に「実寸合わせ」をしてください';return;}cal=align=null;note='';floor=null;touch={t:performance.now(),v:[]};};
@@ -805,6 +822,7 @@ c.onpointerdown=e=>{
   if(busy||(big&&H))return;
   const q=at(e);
   if(tape&&H&&real){if(tape.length===2)tape=[];tape.push(q);return;}
+  if(H&&desk)return;
   if(H){
     drag=pts.findIndex(p=>Math.hypot(p[0]-q[0],p[1]-q[1])<c.width*.07);
     if(drag>=0){desk=null;real=false;provisional=false;c.setPointerCapture(e.pointerId);state.forEach(x=>x.fingers.forEach(f=>release(f.voice)));state.clear();}
