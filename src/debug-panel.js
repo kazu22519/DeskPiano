@@ -5,8 +5,8 @@ const SHOWN_EVENTS = 9;
 
 // lines(): 今の状態を1行ずつの文章で返す関数
 export function createDebugPanel({ flight, lines }) {
-  const panel = document.getElementById('dbg');
-  const text = document.getElementById('dbgText');
+  const panel = document.getElementById('debug-panel');
+  const text = document.getElementById('debug-text');
   let timer = null;
   function refresh() {
     text.textContent = [
@@ -39,8 +39,8 @@ export function createDebugPanel({ flight, lines }) {
     }
     setTimeout(() => (button.textContent = 'ログをコピー'), 4000);
   }
-  document.getElementById('dbgCopy').onclick = (e) => copyAll(e.target);
-  document.getElementById('dbgClose').onclick = () => setVisible(false);
+  document.getElementById('debug-copy').onclick = (e) => copyAll(e.target);
+  document.getElementById('debug-close').onclick = () => setVisible(false);
   let isWanted = false;
   try {
     isWanted = localStorage.getItem('debug') === '1';

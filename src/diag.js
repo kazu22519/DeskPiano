@@ -211,7 +211,7 @@ async function measure(test) {
 }
 
 async function run() {
-  byId('run').disabled = true;
+  byId('diag-start').disabled = true;
   let audio = null;
   // 途中で画面が消えると、カメラが止まって正しく測れない
   await navigator.wakeLock?.request('screen').catch(() => {});
@@ -250,20 +250,20 @@ async function run() {
   byId('state').textContent = '診断が終わりました。この画面のスクリーンショットを送ってください';
 }
 
-byId('run').onclick = () =>
+byId('diag-start').onclick = () =>
   run().catch((e) => (byId('state').textContent = `始められませんでした：${e.message}`));
-byId('copy').onclick = () =>
+byId('diag-copy').onclick = () =>
   navigator.clipboard.writeText(byId('list').innerText).then(
-    () => (byId('copy').textContent = 'コピーしました'),
-    () => (byId('copy').textContent = 'コピーできません'),
+    () => (byId('diag-copy').textContent = 'コピーしました'),
+    () => (byId('diag-copy').textContent = 'コピーできません'),
   );
-byId('reset').onclick = () => {
+byId('diag-reset').onclick = () => {
   results = [];
   save();
   globalThis.location.reload();
 };
 if (results.length && results.length < TESTS.length) {
-  byId('run').textContent = '続きから';
+  byId('diag-start').textContent = '続きから';
   byId('state').textContent = '前回は途中で止まりました。「続きから」を押してください';
 } else if (results.length)
   byId('state').textContent = '診断は終わっています。この画面のスクリーンショットを送ってください';

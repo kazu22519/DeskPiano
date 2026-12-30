@@ -38,4 +38,8 @@ assert.equal(
   null,
 );
 assert.equal(judge({ frames: 0, seen: false }), null);
-console.log('記録の判定 15件すべて合格');
+assert.equal(
+  judge({ frames: 0, seen: false }, [{ at: 9, text: '完了：手のAIの読み込み 失敗 x' }], false),
+  'C2',
+);
+console.log('記録の判定 16件すべて合格');

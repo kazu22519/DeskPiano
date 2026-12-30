@@ -114,7 +114,7 @@ body:not(.dbg) #res {
   pointer-events: none;
 }
 
-#dbg {
+#debug-panel {
   position: fixed;
   left: max(6px, env(safe-area-inset-left));
   top: 96px;
@@ -125,10 +125,10 @@ body:not(.dbg) #res {
   background: rgba(0, 0, 0, 0.72);
   z-index: 5;
 }
-#dbg[hidden] {
+#debug-panel[hidden] {
   display: none;
 }
-#dbgText {
+#debug-text {
   margin: 0 0 6px;
   font:
     11px/1.45 ui-monospace,
@@ -139,8 +139,8 @@ body:not(.dbg) #res {
   user-select: text;
   -webkit-user-select: text;
 }
-#dbg button,
-#dbgStart {
+#debug-panel button,
+#debug-start {
   font-size: 13px;
   padding: 4px 10px;
 }

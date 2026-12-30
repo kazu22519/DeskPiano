@@ -10,6 +10,9 @@ const STORAGE_KEY = 'flight';
 export function judgeStop(log) {
   if (!log?.beats?.length) return null;
   const last = log.beats.at(-1);
+  const failed = log.events.find((e) => e.text.includes(' 失敗 '));
+  if (failed && last.seen === false)
+    return `C2 始められなかった：${failed.text.replace('完了：', '')}`;
   const stopped = log.beats.find((b) => b.frames === 0 && !b.hidden && b.seen !== false);
   const frozen = log.beats.find((b) => b.same && b.frames > 0);
   const late = log.beats.find((b) => b.gap > BEAT_MS + LATE_MS && !b.wasHidden && b.seen !== false);
@@ -115,7 +118,7 @@ export function createFlightLog(version) {
     target
       ? [
           `■${name}の記録 ${target.version} ${target.date}`,
-          `判定：${judgeStop(target) ?? '異常なし'}`,
+          `判定：${judgeStop(target === log ? { ...log, closed: true } : target) ?? '異常なし'}`, // 今動いている記録は「強制終了」にしない
           '状態(2秒ごと)',
           ...target.beats.map(beatLine),
           '出来事',
