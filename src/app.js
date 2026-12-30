@@ -353,6 +353,11 @@ function detectStrikes(lm, hand, t, seen) {
       area += Math.max(0, s.rest - h[i].y[f]) * Math.min(120, h[i].t - h[i - 1].t);
     const isFull = area > min * FULL_STROKE;
     const ratio = isFull ? FULL_STROKE_EASE : 1;
+    if (!inside[f] || seenTips < 3) traceStrike(hand, f, 1, '関節が見えない');
+    else if (drop[f] < min * ratio)
+      traceStrike(hand, f, 2, '動きが浅い', Math.round((100 * drop[f]) / (min * ratio)), '%');
+    else if (!calm) traceStrike(hand, f, 3, '手が動いた扱い');
+    else traceStrike(hand, f, 4, '止まる前に終わった');
     if (
       !inside[f] ||
       seenTips < 3 ||
@@ -397,6 +402,7 @@ function detectStrikes(lm, hand, t, seen) {
       return;
     }
     const deep = Math.max(...S.fingers.map((s) => s.cand?.drop ?? 0));
+    hits.forEach((x) => traceStrike(hand, x.f, 5, 'ほかの指のほうが深い'));
     const pick = hits.filter(
       (x) =>
         Math.max(drop[x.f], x.s.cand.drop) >= Math.max(best, deep) * (isChordMode ? 0.6 : 0.999),
@@ -410,18 +416,34 @@ function detectStrikes(lm, hand, t, seen) {
           median(s.cand.pos.map((p) => p[1])),
         );
       const u = Math.abs(landedU - s.steadyU) < 1 ? s.steadyU : landedU;
-      if (
-        contactPlane
-          ? !(s.cand.z.length && median(s.cand.z) <= contactTolerance()) ||
-            isFloating(contactProfile?.hover?.[handSide(lm)], meanLevel('tips'), meanLevel('palm'))
-          : drop[f] < needOf(f) * 1.6
-      )
-        continue; // 机から明らかに浮いている
+      const height = s.cand.z.length ? median(s.cand.z) : null;
+      if (contactPlane) {
+        if (height === null || height > contactTolerance()) {
+          traceStrike(hand, f, 6, '高さで却下', height === null ? null : Math.round(height), 'mm');
+          continue; // 机から明らかに浮いている
+        }
+        const usual = contactProfile?.hover?.[handSide(lm)];
+        if (isFloating(usual, meanLevel('tips'), meanLevel('palm'))) {
+          traceStrike(
+            hand,
+            f,
+            7,
+            '手ごと浮いている',
+            Math.round(meanLevel('palm') - usual.palm),
+            'mm',
+          );
+          continue;
+        }
+      } else if (drop[f] < needOf(f) * 1.6) {
+        traceStrike(hand, f, 6, '2Dで浅い');
+        continue;
+      }
       if (octaveAlignment) recordAlignmentTap(u, t);
       else {
         // 使う人は画面で光っている鍵を狙うので、はっきり外れない限りその鍵を鳴らす
         const m = stickToKey(s.shown, u, w, 0.6);
-        if (m !== null) {
+        if (m === null) traceStrike(hand, f, 8, `鍵盤の外(横${u.toFixed(1)}前後${w.toFixed(1)})`);
+        else {
           exam?.log.push({ t, side: examSide(hand), f, m, u });
           if (!isChordMode)
             S.fingers.forEach((o) => {
@@ -1885,6 +1907,18 @@ function startExam() {
 const handsRightToLeft = () =>
   trackedHands.filter((h) => handStates.has(h.id)).sort((a, b) => a.lm[0].x - b.lm[0].x);
 // 手の番号は見失うたびに変わるので、採点は左右(0: 右手、1: 左手)で照合する
+// 採点中、出題した指がどこまで進んで鳴らなかったかを残す。stage が大きいほど鳴る直前
+function traceStrike(hand, f, stage, reason, value = null, unit = '') {
+  const q = exam?.q;
+  if (!q || q.f !== f || examSide(hand) !== q.h) return;
+  const isFurther = !q.trace || stage > q.trace.stage;
+  if (!isFurther && !(stage === q.trace.stage && value !== null && isCloser(stage, value, q.trace)))
+    return;
+  q.trace = { stage, value, text: reason + (value === null ? '' : value + unit) };
+}
+// 同じ所で止まったなら、一番惜しかった値を残す(深さは大きいほど、高さは低いほど惜しい)
+const isCloser = (stage, value, best) =>
+  best.value === null || (stage === 2 ? value > best.value : value < best.value);
 const examSide = (id) => (exam?.hands === 2 ? handsRightToLeft().findIndex((h) => h.id === id) : 0);
 const ANSWER_WAIT_MS = 6000; // 最初の打鍵をここまで待つ
 const ANSWER_CLOSE_MS = 700; // 最初の打鍵からこの間に鳴った音を1問ぶんとして数える
@@ -1949,7 +1983,7 @@ function stepExam(lms, t) {
         who(q.h, q.f) +
           (hit
             ? `→${who(hit.side, hit.f)}${q.u === null ? '' : `(${(hit.u - q.u).toFixed(1)}鍵)`}`
-            : '→なし'),
+            : `→なし[${q.trace?.text ?? '手が見えない'}]`),
       );
     }
     E.q = null;
@@ -1964,7 +1998,8 @@ function stepExam(lms, t) {
   E.ghost = E.log.length;
   const n = E.list.length;
   const score = Math.round((100 * E.right) / (n + E.extra + E.ghost));
-  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版36 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版37 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  flight.note(`採点 ${examResult}`);
   exam = null;
   speak(score + '点です');
 }
@@ -2312,7 +2347,7 @@ function handleHands(res, shot, ms) {
   const playing = [];
   handStates.forEach((h) => h.fingers.forEach((f) => f.voice && playing.push(name(f.voice.note))));
   byId('res').textContent =
-    `版36${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
+    `版37${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
       lms
         .map((lm) =>
           (fingertipHeights(lm) ?? [])
@@ -2332,7 +2367,7 @@ function handleHands(res, shot, ms) {
         : statusNote || '手を机に置いて1秒止めると鍵盤が出ます（四隅タップでも可）';
   if (!guide && pixelToKey && !byId('bar').classList.contains('open'))
     byId('msg').textContent =
-      averageFrameMs > 50
+      averageFrameMs > 70 // iPhone 12では毎秒18枚前後が普通。それより遅い時だけ知らせる
         ? '弾けます（処理が遅めです）'
         : lms.length && !lms.some(hasEnoughJoints)
           ? '手がほとんど映っていません。手を少し体のほうへ'
@@ -2340,7 +2375,7 @@ function handleHands(res, shot, ms) {
             ? 'ペダル中'
             : upVector && upVector[2] > 0.45
               ? `スマホが${Math.round(Math.asin(upVector[2]) * 57.3)}°上向きで、指が映りません（25°以下で弾けます）`
-              : fallbackReason || (isTapMeasured ? '弾けます（版36）' : TAP_FAILED_NOTE);
+              : fallbackReason || (isTapMeasured ? '弾けます（版37）' : TAP_FAILED_NOTE);
 }
 // 途中で問題が起きても映像と案内を止めない
 let lastError = '';
@@ -2484,7 +2519,7 @@ function summarizePicture() {
   }
 }
 let totalFrames = 0;
-const flight = createFlightLog('版36');
+const flight = createFlightLog('版37');
 const readFlightState = () => {
   const track = cameraStream?.getVideoTracks?.()[0];
   return {
@@ -2510,7 +2545,7 @@ function describeForDebug() {
   }
   const ago = (from) => (from ? `${((now - from) / 1000).toFixed(1)}秒前` : 'まだ');
   return [
-    `版36 段階：${stage || '開始前'} ${isLight ? '軽い' : 'ふつう'}`,
+    `版37 段階：${stage || '開始前'} ${isLight ? '軽い' : 'ふつう'}`,
     `映像の知らせ：最後 ${ago(lastFrameAt)} 計${totalFrames}枚 毎秒${Math.round(1000 / averageFrameMs)}枚`,
     `絵の変化：最後 ${ago(shownPictureAt)}`,
     `カメラ：${cameraStream ? CAMERA_WORDS[state.camera] : 'まだ'} 再生${video.paused ? '停止' : '中'} 時刻${(state.time ?? 0).toFixed(1)} ${video.videoWidth}x${video.videoHeight}`,
@@ -2714,12 +2749,12 @@ try {
     isLight = true;
     localStorage.setItem('light', '1');
     localStorage.removeItem('worker');
-    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版36）`;
+    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版37）`;
   }
 } catch {}
 if (flight.previousVerdict)
   byId('s').textContent =
-    `前回止まった原因の判定：${flight.previousVerdict}。軽い動作で始めます（版36）`;
+    `前回止まった原因の判定：${flight.previousVerdict}。軽い動作で始めます（版37）`;
 byId('lit').textContent = `動作：${isLight ? '軽い' : 'ふつう'}`;
 byId('lit').onclick = () => {
   try {
