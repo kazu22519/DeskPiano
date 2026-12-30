@@ -16,7 +16,7 @@ const stub={document:{getElementById:el,body:{classList:{toggle(){}}}},performan
   createBufferSource(){return{connect:x=>x,start(){}}}createGain(){return{gain:{setTargetAtTime(){}},connect:x=>x}}}};
 let scene=()=>[];
 stub._V={FilesetResolver:{forVisionTasks:async()=>({})},HandLandmarker:{createFromOptions:async()=>({detectForVideo:()=>{const l=scene();return{landmarks:l,worldLandmarks:l.map(x=>x.w),handedness:l.map(()=>[{categoryName:'x'}])}}})},
- FaceLandmarker:{createFromOptions:async()=>({detectForVideo:()=>{if(process.env.FACEERR&&now>30000)throw new Error('face');return{faceLandmarks:[]}}})}};
+ FaceLandmarker:{createFromOptions:async()=>({detectForVideo:()=>{if(process.env.FACEERR&&now>30000)throw new Error('face');const L=[];if(!process.env.NOFACE)for(let i=0;i<468;i++)L.push({x:.5,y:i===10?.2:i===152?.5:i===1?.36:.3});return{faceLandmarks:L.length?[L]:[]}}})}};
 let src=fs.readFileSync(file,'utf8').match(/<script type="module">([\s\S]*)<\/script>/)[1];
 src=src.replace(/await import\(base[^)]*\)/,'_V').replace(/await import\(/g,'await _imp(').replace(/function play\(m,k\)\{/,'function play(m,k){__p(m);');
 src+=';return{get desk(){return typeof desk===`undefined`?null:desk},get fk(){return typeof fk===`undefined`?0:fk},get N(){return WHITE.length},get H(){return H},get Hi(){return Hi},homography,map,noteAt,ready:()=>!!H&&!wiz&&!cal,reset}';
@@ -79,7 +79,7 @@ const N=200;
 for(let i=0;i<N;i++){
   const h=HANDS===1?1:rnd()<.5?0:1,f=1+(rnd()*4|0);
   wob.forEach(w=>{w[0]=gs()*1.5;w[1]=gs()*1.5});
-  const reach=E.BLACK?45:0;wob.forEach(w=>{w[1]+=reach});await wait(E.FAST?60:300);
+  const reach=E.BLACK?(E.NOFACE?45:-45):0;wob.forEach(w=>{w[1]+=reach});await wait(E.FAST?60:300);
   const tip=pix(cam(...joints(h)[4+4*f]));
   const want=api.noteAt(...api.map(api.H,...tip)), n=played.length, t0=now;
   if([61,63,66,68,70].includes(want))black++;
