@@ -1635,7 +1635,8 @@ function speak(text) {
   const key = text.replace(/（.*?）/g, '');
   if (key === lastSpoken) return;
   lastSpoken = key;
-  if (!window.speechSynthesis) return;
+  // iOS 27のSafariは、声を出すと映像の再生とカメラを止める(WebKit 218815)。文字の案内だけにする
+  if (isPhone || !window.speechSynthesis) return;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(key);
   u.lang = 'ja-JP';
@@ -1928,7 +1929,7 @@ function stepExam(lms, t) {
   E.ghost = E.log.length;
   const n = E.list.length;
   const score = Math.round((100 * E.right) / (n + E.extra + E.ghost));
-  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版33 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版34 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
   exam = null;
   speak(score + '点です');
 }
@@ -2144,7 +2145,7 @@ let faceSince = null;
 // 別のアプリから戻った時、止められた音と映像を動かし直す
 document.addEventListener?.('visibilitychange', () => {
   saveStage();
-  lastFrameAt = performance.now();
+  lastFrameAt = lastProgressAt = performance.now();
   if (document.visibilityState !== 'visible' || !video.srcObject) return;
   resumeAudio();
   video.play().catch(() => {});
@@ -2240,11 +2241,12 @@ function handleHands(res, shot, ms) {
   )
     ((lastFaceAt = t),
       runSafely('顔', () => {
-        const f = faceLandmarker?.detectForVideo(video, t + 0.1).faceLandmarks[0];
+        if (!faceLandmarker) return;
+        const f = faceLandmarker.detectForVideo(video, t + 0.1).faceLandmarks[0];
         if (f) detectNod(f, t);
         // 軽い動作では、顔の向きが分かったら片づける。ペダルはボタンで踏む
         if (isLight && (isFaceChecked || t - (faceSince ??= t) > 30000)) {
-          flight.track('顔のAIの片づけ', () => faceLandmarker?.close?.());
+          flight.track('顔のAIの片づけ', () => faceLandmarker.close?.());
           faceLandmarker = null;
         }
       }));
@@ -2275,7 +2277,7 @@ function handleHands(res, shot, ms) {
   const playing = [];
   handStates.forEach((h) => h.fingers.forEach((f) => f.voice && playing.push(name(f.voice.note))));
   byId('res').textContent =
-    `版33${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
+    `版34${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
       lms
         .map((lm) =>
           (fingertipHeights(lm) ?? [])
@@ -2303,7 +2305,7 @@ function handleHands(res, shot, ms) {
             ? 'ペダル中'
             : upVector && upVector[2] > 0.45
               ? `スマホが${Math.round(Math.asin(upVector[2]) * 57.3)}°上向きで、指が映りません（25°以下で弾けます）`
-              : fallbackReason || (isTapMeasured ? '弾けます（版33）' : TAP_FAILED_NOTE);
+              : fallbackReason || (isTapMeasured ? '弾けます（版34）' : TAP_FAILED_NOTE);
 }
 // 途中で問題が起きても映像と案内を止めない
 let lastError = '';
@@ -2329,6 +2331,8 @@ const STALL_MS = 2000;
 const REOPEN_EVERY_MS = 6000;
 let cameraStream = null; // 参照を持っておかないと、使用中でも片づけられることがある
 let lastFrameAt = 0;
+let lastVideoTime = -1; // 知らせは来ていても映像が進まないことがあるので、映像の時刻も見張る
+let lastProgressAt = 0;
 let lastReopenAt = 0;
 let isReopening = false;
 let frameLoop = 0;
@@ -2357,6 +2361,15 @@ async function openCamera() {
     },
   });
   video.srcObject = cameraStream;
+  // 声・着信・別の動画などで、iPhoneが映像の再生だけを止めることがある。すぐ再開する
+  video.onpause = () => {
+    if (document.hidden || isReopening) return;
+    flight.note('映像の再生が止められた');
+    video.play()?.then?.(
+      () => flight.note('映像の再生を再開した'),
+      (e) => flight.note(`エラー 再生を再開できない ${e.message}`),
+    );
+  };
   try {
     const track = cameraStream.getVideoTracks()[0];
     track.addEventListener?.('mute', () => flight.note('カメラが一時停止された'));
@@ -2379,12 +2392,17 @@ function startFrameLoop() {
 const cameraTrouble = () => {
   const track = cameraStream?.getVideoTracks?.()[0];
   if (track?.readyState === 'ended') return 'カメラ終了';
-  return track?.muted ? 'カメラ停止' : '映像停止';
+  if (track?.muted) return 'カメラ停止';
+  return video.paused ? '再生停止' : '映像停止';
 };
 async function checkFrozen() {
   const now = performance.now();
   if (document.hidden || isReopening) return;
-  const isStalled = now - lastFrameAt > STALL_MS;
+  if (video.currentTime !== lastVideoTime) {
+    lastVideoTime = video.currentTime;
+    lastProgressAt = now;
+  }
+  const isStalled = now - lastFrameAt > STALL_MS || now - lastProgressAt > STALL_MS;
   if (!isStalled && !isEngineLost) return;
   if (now - lastReopenAt < REOPEN_EVERY_MS) return;
   lastReopenAt = now;
@@ -2398,7 +2416,7 @@ async function checkFrozen() {
     if (isStalled) {
       await openCamera();
       startFrameLoop();
-      lastFrameAt = performance.now();
+      lastFrameAt = lastProgressAt = performance.now();
     }
     if (isEngineLost) await restartHandTracker();
   } catch (e) {
@@ -2431,7 +2449,7 @@ function summarizePicture() {
   }
 }
 let totalFrames = 0;
-const flight = createFlightLog('版33');
+const flight = createFlightLog('版34');
 const readFlightState = () => {
   const track = cameraStream?.getVideoTracks?.()[0];
   return {
@@ -2439,6 +2457,7 @@ const readFlightState = () => {
     frames: totalFrames,
     camera: track?.readyState === 'ended' ? 'ended' : track?.muted ? 'muted' : 'live',
     time: video.currentTime,
+    paused: video.paused,
     detect: Math.round(averageDetectMs),
     draw: Math.round(averageDrawMs),
     picture: summarizePicture(),
@@ -2456,7 +2475,7 @@ function describeForDebug() {
   }
   const ago = (from) => (from ? `${((now - from) / 1000).toFixed(1)}秒前` : 'まだ');
   return [
-    `版33 段階：${stage || '開始前'} ${isLight ? '軽い' : 'ふつう'}`,
+    `版34 段階：${stage || '開始前'} ${isLight ? '軽い' : 'ふつう'}`,
     `映像の知らせ：最後 ${ago(lastFrameAt)} 計${totalFrames}枚 毎秒${Math.round(1000 / averageFrameMs)}枚`,
     `絵の変化：最後 ${ago(shownPictureAt)}`,
     `カメラ：${cameraStream ? CAMERA_WORDS[state.camera] : 'まだ'} 再生${video.paused ? '停止' : '中'} 時刻${(state.time ?? 0).toFixed(1)} ${video.videoWidth}x${video.videoHeight}`,
@@ -2620,7 +2639,10 @@ try {
   setView(0);
 }
 // iPhoneのSafariは、メモリを使いすぎたページを強制的に閉じる。AIを載せる数を減らして防ぐ
-const isPhone = /iPhone|iPad|iPod/.test(globalThis.navigator?.userAgent ?? '');
+const userAgent = globalThis.navigator?.userAgent ?? '';
+const isPhone =
+  /iPhone|iPad|iPod/.test(userAgent) ||
+  (/Macintosh/.test(userAgent) && globalThis.navigator.maxTouchPoints > 1); // iPadはMacと名乗る
 let isLight = isPhone;
 try {
   const saved = localStorage.getItem('light');
@@ -2657,12 +2679,12 @@ try {
     isLight = true;
     localStorage.setItem('light', '1');
     localStorage.removeItem('worker');
-    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版33）`;
+    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版34）`;
   }
 } catch {}
 if (flight.previousVerdict)
   byId('s').textContent =
-    `前回止まった原因の判定：${flight.previousVerdict}。軽い動作で始めます（版33）`;
+    `前回止まった原因の判定：${flight.previousVerdict}。軽い動作で始めます（版34）`;
 byId('lit').textContent = `動作：${isLight ? '軽い' : 'ふつう'}`;
 byId('lit').onclick = () => {
   try {
@@ -2870,7 +2892,7 @@ byId('go').onclick = async () => {
     byId('start').remove();
     byId('bar').hidden = false;
     startWizard();
-    lastFrameAt = performance.now();
+    lastFrameAt = lastProgressAt = performance.now();
     setInterval(checkFrozen, 1000).unref?.();
     startFrameLoop();
   } catch (e) {

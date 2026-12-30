@@ -13,6 +13,7 @@ export function judgeStop(log) {
   const failed = log.events.find((e) => e.text.includes(' 失敗 '));
   if (failed && last.seen === false)
     return `C2 始められなかった：${failed.text.replace('完了：', '')}`;
+  const paused = log.beats.find((b) => b.paused && !b.hidden && b.seen !== false);
   const stopped = log.beats.find((b) => b.frames === 0 && !b.hidden && b.seen !== false);
   const frozen = log.beats.find((b) => b.same && b.frames > 0);
   const late = log.beats.find((b) => b.gap > BEAT_MS + LATE_MS && !b.wasHidden && b.seen !== false);
@@ -30,6 +31,7 @@ export function judgeStop(log) {
   if (isPending && !log.closed && !last.hidden)
     return `C4 「${started.text.slice(3)}」の途中で止まった(${started.at}秒)`;
   const lost = log.events.find((e) => e.text.startsWith('GPU'));
+  if (paused) return `A6 映像の再生が止められた(${at(paused)})${other}`;
   if (stopped) {
     if (lost && lost.at <= stopped.at) return `B1 GPUの停止(${at(stopped)})`;
     if (stopped.camera === 'ended') return `A2 カメラが終了された(${at(stopped)})${other}`;
@@ -85,6 +87,7 @@ export function createFlightLog(version) {
         frames: isStopped ? 0 : state.frames - before.state.frames,
         camera: state.camera,
         moving: state.time !== before.state.time,
+        paused: !!state.paused,
         same: state.picture !== null && state.picture === before.state.picture,
         detect: state.detect,
         draw: state.draw,
@@ -113,7 +116,7 @@ export function createFlightLog(version) {
   }
   const line = (e) => `${e.at}秒 ${e.text}`;
   const beatLine = (b) =>
-    `${b.at}秒 ${b.stage} ${b.frames}枚 ${b.camera}${b.moving ? '' : ' 時刻停止'}${b.same ? ' 同じ絵' : ''} 認識${b.detect} 描画${b.draw} 間${(b.gap / 1000).toFixed(1)}秒${b.hidden ? ' 隠' : ''}`;
+    `${b.at}秒 ${b.stage} ${b.frames}枚 ${b.camera}${b.paused ? ' 再生停止' : ''}${b.moving ? '' : ' 時刻停止'}${b.same ? ' 同じ絵' : ''} 認識${b.detect} 描画${b.draw} 間${(b.gap / 1000).toFixed(1)}秒${b.hidden ? ' 隠' : ''}`;
   const writeOut = (target, name) =>
     target
       ? [
@@ -182,7 +185,7 @@ export function createFlightLog(version) {
       const events = target.events.slice(-8).map(line);
       return [
         `${previous ? '前回' : '今回'}の記録 ${target.version} ${target.date}`,
-        `判定：${judgeStop(target) ?? '異常なし'}`,
+        `判定：${judgeStop(target === log ? { ...log, closed: true } : target) ?? '異常なし'}`,
         ...lines,
         ...events,
       ].join('\n');

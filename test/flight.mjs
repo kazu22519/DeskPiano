@@ -23,6 +23,7 @@ assert.equal(judge({ frames: 0, camera: 'ended' }), 'A2');
 assert.equal(judge({ frames: 0, moving: false }), 'A3');
 assert.equal(judge({ frames: 0 }), 'A4');
 assert.equal(judge({ same: true }), 'A5');
+assert.equal(judge({ same: true, moving: false, paused: true }), 'A6'); // 版33の実機のログと同じ状態
 assert.equal(judge({ frames: 0 }, [{ at: 9, text: 'GPUの作業場所が取り上げられた' }]), 'B1');
 assert.equal(judge({ gap: 9000 }), 'C1');
 assert.equal(judge({}, [{ at: 9, text: 'エラー x' }]), 'C2');
@@ -42,4 +43,4 @@ assert.equal(
   judge({ frames: 0, seen: false }, [{ at: 9, text: '完了：手のAIの読み込み 失敗 x' }], false),
   'C2',
 );
-console.log('記録の判定 16件すべて合格');
+console.log('記録の判定 17件すべて合格');

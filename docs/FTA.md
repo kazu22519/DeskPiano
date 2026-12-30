@@ -2,7 +2,19 @@
 
 対象: 実機(iPhone 12、Safari)。版27で落ちて動かなくなり、版29で映像が固まった。版28は最後まで動いた。
 
-**現在の結論: 原因は未特定。** 候補を4つ(A5、C4、D1、D2)に絞り、実機の診断を待っている。
+**現在の結論**
+
+- **映像が固まる(版33で記録): 原因を特定。** 声の案内(`speechSynthesis.speak`)が、iOS 27のSafariで映像の再生を止めていた。版34で対策
+- **版29で固まった件:** 症状は同じで、版29も同じ声の案内を使っていた。同じ原因と考えられるが、当時の記録がないので断定はできない
+- **版27で落ちた件:** 未特定。AIの載せすぎ(D1)が有力なまま
+
+### 特定の根拠(枝 A6: 映像の再生が止められた)
+
+1. 実機の記録: カメラは「動作中」、映像は「再生停止」、時刻は4.5秒で止まり、同じ絵が続いた。知らせは毎秒20回ほど来ていた。止まったのは、案内の声が切り替わる「机の面」の段階に入った頃
+2. 既知の不具合: WebKit 218815「speechSynthesis.speak pauses video elements, mutes getUserMedia streams」。iOS 27.0、27.0.1、27.2で報告があり、2026-11-07にWebKit本体で修正。配布版に入ったかは確認できていない
+3. 再現: Chromeで「声を出すと映像を止める」ようにすると、版33で実機と同じ記録になった。版34では止まらない
+
+分かっていないこと: 同じ声を使っていた版28が、なぜ最後まで動いたか。利用者のiOSの版も未確認。
 
 ## 木
 
@@ -13,7 +25,8 @@
 │   ├─ A2 カメラの終了(別のカメラの要求、許可の取り消し)
 │   ├─ A3 カメラは動作中だが、映像が来ない
 │   ├─ A4 映像は来ているが、知らせ(requestVideoFrameCallback)が届かない
-│   └─ A5 同じ絵が届き続ける(映像の要素を隠している)
+│   ├─ A5 同じ絵が届き続ける(映像の要素を隠している)
+│   └─ A6 映像の再生が止められた(声の案内、着信、別の動画) ← 特定
 ├─ B GPU
 │   ├─ B1 作業場所が取り上げられた(メモリ不足)
 │   └─ B2 GPUの処理そのものが落ちた(SafariまたはiOSの不具合)
@@ -114,4 +127,5 @@
 - WebKit 321693: https://bugs.webkit.org/show_bug.cgi?id=321693
 - MediaPipe #5718: https://github.com/google-ai-edge/mediapipe/issues/5718
 - MediaPipe #5036: https://github.com/google-ai-edge/mediapipe/issues/5036
+- WebKit 218815(今回の原因): https://bugs.webkit.org/show_bug.cgi?id=218815
 - iOSでカメラが止まる条件: https://www.samvyo.com/blog/video-sdk-on-ios-safari-why-the-camera-goes-black-without-an-error
