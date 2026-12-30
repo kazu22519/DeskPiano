@@ -1,111 +1,538 @@
 // 模擬の手でアプリ全体(合わせ→演奏)を動かし、狙った鍵と鳴った鍵を比べる
-import fs from 'fs';
-const [,,file,fpsA='30',noiseA='1',seedA='1',dropA='0.02',verbose]=process.argv;
-const fps=+fpsA, noise=+noiseA; let seed=+seedA*7919;
-const rnd=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/2**32;};
-const gs=()=>Math.sqrt(-2*Math.log(rnd()+1e-9))*Math.cos(6.283*rnd());
-let now=1000, cb=null; const els={},E_=process.env;
-const ctx=new Proxy({},{get:(t,k)=>k in t?t[k]:k==='getImageData'?(x,y,w,h)=>({data:new Uint8ClampedArray(w*h*4)}):()=>{},set:(t,k,v)=>(t[k]=v,true)});
-const el=id=>els[id]??={id,style:{},value:id==='sens'?'1.2':'20',classList:{toggle(){},contains(){return true}},getContext:()=>ctx,remove(){},width:0,height:0,play(){},
-  getBoundingClientRect:()=>({left:0,top:0,width:640,height:480}),videoWidth:640,videoHeight:480,requestVideoFrameCallback(f){cb=f},setPointerCapture(){}};
-const played=[];
-const stub={document:{getElementById:el,body:{classList:{toggle(){}}}},performance:{now:()=>now},matchMedia:()=>({matches:false}),window:{addEventListener:(k,f)=>{stub.tiltf=f}},screen:{orientation:{angle:+(process.env.ANG??90)}},
- localStorage:{getItem:k=>k==='view'?(process.env.VIEW??null):null,setItem(){}},navigator:{mediaDevices:{getUserMedia:async()=>({})}},
- OffscreenCanvas:class{constructor(w,h){this.width=w;this.height=h}getContext(){return ctx}},
- AudioContext:class{sampleRate=8000;currentTime=0;async resume(){}createBuffer(a,n){return{getChannelData:()=>new Float32Array(n)}}
-  createBufferSource(){return{connect:x=>x,start(){}}}createGain(){return{gain:{setTargetAtTime(){}},connect:x=>x}}}};
-let scene=()=>[];
-stub._V={FilesetResolver:{forVisionTasks:async()=>({})},HandLandmarker:{createFromOptions:async()=>({detectForVideo:()=>{const l=scene();return{landmarks:l,worldLandmarks:l.map(x=>x.w),handedness:l.map(()=>[{categoryName:'x'}])}}})},
- FaceLandmarker:{createFromOptions:async()=>({detectForVideo:()=>{if(process.env.FACEERR&&now>30000)throw new Error('face');const L=[];if(!process.env.NOFACE)for(let i=0;i<468;i++)L.push({x:.5,y:i===10?.2:i===152?.5:i===1?.36:.3});return{faceLandmarks:L.length?[L]:[]}}})}};
-if(E_.BODY)stub._V.PoseLandmarker={createFromOptions:async()=>({detectForVideo:()=>{
-  const ez=+(E_.EYEZ??475),by=-DIST-+(E_.BACK??250),J=Array.from({length:33},()=>[0,by,ez-900]),S={0:[0,by+25,ez-35],2:[-30,by,ez],5:[30,by,ez],7:[-70,by-90,ez-15],8:[70,by-90,ez-15],11:[-180,by-90,ez-230],12:[180,by-90,ez-230],13:[-230,by+40,ez-400],14:[230,by+40,ez-400]};
-  for(const k in S)J[k]=S[k];const C=J.map(p=>cam(...p)),sc=1+gs()*.05,L=C.map((p,i)=>{const q=pix(p);return{x:q[0]/640+gs()*.004,y:q[1]/480+gs()*.004,z:0,visibility:S[i]&&q[1]>0&&q[1]<480?.95:.05};});
-  return{landmarks:[L],worldLandmarks:[C.map(p=>({x:(p[0]-C[24][0])/1000*sc+gs()*.01,y:(p[1]-C[24][1])/1000*sc+gs()*.01,z:(p[2]-C[24][2])/1000*sc+gs()*.02}))]};}})};
-let src=fs.readFileSync(file,'utf8').match(/<script type="module">([\s\S]*)<\/script>/)[1];
-src=src.replace(/await import\(base[^)]*\)/,'_V').replace(/await import\(/g,'await _imp(').replace(/function play\(m,k\)\{/,'function play(m,k){__p(m);');
-src+=';return{shown(x,f){if(typeof keyUnder===`undefined`)return undefined;let b=null,d=1e9;for(const h of tracks){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}return b&&keyUnder(b.id,f,b.lm[[4,8,12,16,20][f]])},get up(){return typeof up===`undefined`?null:up},get desk(){return typeof desk===`undefined`?null:desk},get fk(){return typeof fk===`undefined`?0:fk},get N(){return WHITE.length},get H(){return H},get Hi(){return Hi},homography,map,noteAt,ready:()=>!!H&&!wiz&&!cal,reset}';
-const AF=Object.getPrototypeOf(async function(){}).constructor;
-var api;api=await new AF(...Object.keys(stub),'_imp','__p',src)(...Object.values(stub),null,m=>played.push({t:now,m}));
+import { bundleScript } from '../tools/bundle.mjs';
+const [, , file, fpsA = '30', noiseA = '1', seedA = '1', dropA = '0.02', verbose] = process.argv;
+const fps = +fpsA,
+  noise = +noiseA;
+let seed = +seedA * 7919;
+const rnd = () => {
+  seed = (seed * 1664525 + 1013904223) >>> 0;
+  return seed / 2 ** 32;
+};
+const gs = () => Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(6.283 * rnd());
+let now = 1000,
+  cb = null;
+const els = {},
+  E_ = process.env;
+const ctx = new Proxy(
+  {},
+  {
+    get: (t, k) =>
+      k in t
+        ? t[k]
+        : k === 'getImageData'
+          ? (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) })
+          : () => {},
+    set: (t, k, v) => ((t[k] = v), true),
+  },
+);
+const el = (id) =>
+  (els[id] ??= {
+    id,
+    style: {},
+    value: id === 'sens' ? '1.2' : '20',
+    classList: {
+      toggle() {},
+      contains() {
+        return true;
+      },
+    },
+    getContext: () => ctx,
+    remove() {},
+    width: 0,
+    height: 0,
+    play() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 480 }),
+    videoWidth: 640,
+    videoHeight: 480,
+    requestVideoFrameCallback(f) {
+      cb = f;
+    },
+    setPointerCapture() {},
+  });
+const played = [];
+const stub = {
+  document: { getElementById: el, body: { classList: { toggle() {} } } },
+  performance: { now: () => now },
+  matchMedia: () => ({ matches: false }),
+  window: {
+    addEventListener: (k, f) => {
+      stub.tiltf = f;
+    },
+  },
+  screen: { orientation: { angle: +(process.env.ANG ?? 90) } },
+  localStorage: {
+    getItem: (k) => (k === 'view' ? (process.env.VIEW ?? null) : null),
+    setItem() {},
+  },
+  navigator: { mediaDevices: { getUserMedia: async () => ({}) } },
+  OffscreenCanvas: class {
+    constructor(w, h) {
+      this.width = w;
+      this.height = h;
+    }
+    getContext() {
+      return ctx;
+    }
+  },
+  AudioContext: class {
+    sampleRate = 8000;
+    currentTime = 0;
+    async resume() {}
+    createBuffer(a, n) {
+      return { getChannelData: () => new Float32Array(n) };
+    }
+    createBufferSource() {
+      return { connect: (x) => x, start() {} };
+    }
+    createGain() {
+      return { gain: { setTargetAtTime() {} }, connect: (x) => x };
+    }
+  },
+};
+let scene = () => [];
+stub._V = {
+  FilesetResolver: { forVisionTasks: async () => ({}) },
+  HandLandmarker: {
+    createFromOptions: async () => ({
+      detectForVideo: () => {
+        const l = scene();
+        return {
+          landmarks: l,
+          worldLandmarks: l.map((x) => x.w),
+          handedness: l.map(() => [{ categoryName: 'x' }]),
+        };
+      },
+    }),
+  },
+  FaceLandmarker: {
+    createFromOptions: async () => ({
+      detectForVideo: () => {
+        if (process.env.FACEERR && now > 30000) throw new Error('face');
+        const L = [];
+        if (!process.env.NOFACE)
+          for (let i = 0; i < 468; i++)
+            L.push({ x: 0.5, y: i === 10 ? 0.2 : i === 152 ? 0.5 : i === 1 ? 0.36 : 0.3 });
+        return { faceLandmarks: L.length ? [L] : [] };
+      },
+    }),
+  },
+};
+if (E_.BODY)
+  stub._V.PoseLandmarker = {
+    createFromOptions: async () => ({
+      detectForVideo: () => {
+        const ez = +(E_.EYEZ ?? 475),
+          by = -DIST - +(E_.BACK ?? 250),
+          J = Array.from({ length: 33 }, () => [0, by, ez - 900]),
+          S = {
+            0: [0, by + 25, ez - 35],
+            2: [-30, by, ez],
+            5: [30, by, ez],
+            7: [-70, by - 90, ez - 15],
+            8: [70, by - 90, ez - 15],
+            11: [-180, by - 90, ez - 230],
+            12: [180, by - 90, ez - 230],
+            13: [-230, by + 40, ez - 400],
+            14: [230, by + 40, ez - 400],
+          };
+        for (const k in S) J[k] = S[k];
+        const C = J.map((p) => cam(...p)),
+          sc = 1 + gs() * 0.05,
+          L = C.map((p, i) => {
+            const q = pix(p);
+            return {
+              x: q[0] / 640 + gs() * 0.004,
+              y: q[1] / 480 + gs() * 0.004,
+              z: 0,
+              visibility: S[i] && q[1] > 0 && q[1] < 480 ? 0.95 : 0.05,
+            };
+          });
+        return {
+          landmarks: [L],
+          worldLandmarks: [
+            C.map((p) => ({
+              x: ((p[0] - C[24][0]) / 1000) * sc + gs() * 0.01,
+              y: ((p[1] - C[24][1]) / 1000) * sc + gs() * 0.01,
+              z: ((p[2] - C[24][2]) / 1000) * sc + gs() * 0.02,
+            })),
+          ],
+        };
+      },
+    }),
+  };
+let src = "'use strict';\n" + bundleScript(file);
+src = src
+  .replace(/await import\(base[^)]*\)/, '_V')
+  .replace(/await import\(/g, 'await _imp(')
+  .replace('function playNote(note, strength) {', 'function playNote(note, strength) {__p(note);');
+src +=
+  ';return{shown(x,f){let b=null,d=1e9;for(const h of trackedHands){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}return b&&noteUnderFinger(b.id,f,b.lm[TIP_JOINTS[f]])},get up(){return upVector},get desk(){return deskPlane},get fk(){return focalRatio},get N(){return whiteNotes.length},get H(){return pixelToKey},get Hi(){return keyToPixel},homography,map:applyHomography,noteAt,errors:()=>lastError,ready:()=>!!pixelToKey&&!wizard&&!calibration}';
+const AF = Object.getPrototypeOf(async function () {}).constructor;
+var api;
+api = await new AF(...Object.keys(stub), '_imp', '__p', src)(...Object.values(stub), null, (m) =>
+  played.push({ t: now, m }),
+);
 // 手: 内カメラの生画像。手首が上、指先が下(カメラ寄り)。画面の左右は鏡
-let TILT=+(process.env.TILT??30)*Math.PI/180;const E=process.env,D=Math.PI/180,ROLL=+(E.ROLL??0)*D,HGT=+(E.HGT??180),FK=+(E.FK??.72),SC=+(E.SCALE??1),HANDS=+(E.HANDS??2);
+let TILT = (+(process.env.TILT ?? 30) * Math.PI) / 180;
+const E = process.env,
+  D = Math.PI / 180,
+  ROLL = +(E.ROLL ?? 0) * D,
+  HGT = +(E.HGT ?? 180),
+  FK = +(E.FK ?? 0.72),
+  SC = +(E.SCALE ?? 1),
+  HANDS = +(E.HANDS ?? 2);
 // 世界(mm): x=弾く人の右, y=奥(スマホ側), z=上。スマホは原点の上HGT
-const X=[-52,-26,-2,21,43], Y=[45,88,97,90,72];
-let up0,upc;const setUp=()=>{up0=[0,-Math.cos(TILT),-Math.sin(TILT)];upc=[up0[0]*Math.cos(ROLL)-up0[1]*Math.sin(ROLL),up0[0]*Math.sin(ROLL)+up0[1]*Math.cos(ROLL),up0[2]];};setUp();
-const cam=(x,y,z)=>{const Z0=z-HGT, X1=-x, yy=-Z0*Math.cos(TILT)-(-y)*Math.sin(TILT)*1, zz=-Z0*Math.sin(TILT)+(-y)*Math.cos(TILT);
-  return[X1*Math.cos(ROLL)-yy*Math.sin(ROLL),X1*Math.sin(ROLL)+yy*Math.cos(ROLL),zz];};
-const pix=p=>[p[0]/p[2]*640*FK+320,p[1]/p[2]*640*FK+240];
-const DIST=+(E.DIST??330);let slideOff=[0,0];
-const pos=(h)=>[(HANDS===1?0:h?62:-62)+wob[h][0]+slideOff[0],-DIST-95-away+wob[h][1]+slideOff[1]];
-const lift=[[0,0,0,0,0],[0,0,0,0,0]], wob=[[0,0],[0,0]];
-const JN=+(E.JN??1);const YAW=+(E.YAW??0)*D,HARD=+(E.HARD??1);
-let liftZ=0,away=0;
-function joints(h){return joints0(h).map(([x,y,z])=>{const b=y+DIST;return[x*Math.cos(YAW)-b*Math.sin(YAW),x*Math.sin(YAW)+b*Math.cos(YAW)-DIST,z+liftZ];});}
-function joints0(h){const [cx,cy]=pos(h),s=h?1:-1,J=[[cx,cy,28]];
-  for(let f=0;f<5;f++)for(let j=0;j<4;j++){const r=j/3,b=[30,62,66,62,54][f];
-    J.push([cx+X[f]*s*(f?.85+.15*r:.5+.5*r),cy+b+(Y[f]-b)*r,(f?46:28)*(1-r)+22*Math.sin(3.14*r)+7+lift[h][f]*r]);}
-  return J;}
-const pose={0:[1,0],1:[1,0]};
-function hand(h){
-  const C=joints(h).map(p=>cam(...p)), m=[0,1,2].map(i=>C.reduce((a,p)=>a+p[i],0)/21);
+const X = [-52, -26, -2, 21, 43],
+  Y = [45, 88, 97, 90, 72];
+let up0, upc;
+const setUp = () => {
+  up0 = [0, -Math.cos(TILT), -Math.sin(TILT)];
+  upc = [
+    up0[0] * Math.cos(ROLL) - up0[1] * Math.sin(ROLL),
+    up0[0] * Math.sin(ROLL) + up0[1] * Math.cos(ROLL),
+    up0[2],
+  ];
+};
+setUp();
+const cam = (x, y, z) => {
+  const Z0 = z - HGT,
+    X1 = -x,
+    yy = -Z0 * Math.cos(TILT) - -y * Math.sin(TILT) * 1,
+    zz = -Z0 * Math.sin(TILT) + -y * Math.cos(TILT);
+  return [X1 * Math.cos(ROLL) - yy * Math.sin(ROLL), X1 * Math.sin(ROLL) + yy * Math.cos(ROLL), zz];
+};
+const pix = (p) => [(p[0] / p[2]) * 640 * FK + 320, (p[1] / p[2]) * 640 * FK + 240];
+const DIST = +(E.DIST ?? 330);
+let slideOff = [0, 0];
+const pos = (h) => [
+  (HANDS === 1 ? 0 : h ? 62 : -62) + wob[h][0] + slideOff[0],
+  -DIST - 95 - away + wob[h][1] + slideOff[1],
+];
+const lift = [
+    [0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0],
+  ],
+  wob = [
+    [0, 0],
+    [0, 0],
+  ];
+const JN = +(E.JN ?? 1);
+const YAW = +(E.YAW ?? 0) * D,
+  HARD = +(E.HARD ?? 1);
+let liftZ = 0,
+  away = 0;
+function joints(h) {
+  return joints0(h).map(([x, y, z]) => {
+    const b = y + DIST;
+    return [
+      x * Math.cos(YAW) - b * Math.sin(YAW),
+      x * Math.sin(YAW) + b * Math.cos(YAW) - DIST,
+      z + liftZ,
+    ];
+  });
+}
+function joints0(h) {
+  const [cx, cy] = pos(h),
+    s = h ? 1 : -1,
+    J = [[cx, cy, 28]];
+  for (let f = 0; f < 5; f++)
+    for (let j = 0; j < 4; j++) {
+      const r = j / 3,
+        b = [30, 62, 66, 62, 54][f];
+      J.push([
+        cx + X[f] * s * (f ? 0.85 + 0.15 * r : 0.5 + 0.5 * r),
+        cy + b + (Y[f] - b) * r,
+        (f ? 46 : 28) * (1 - r) + 22 * Math.sin(3.14 * r) + 7 + lift[h][f] * r,
+      ]);
+    }
+  return J;
+}
+const pose = { 0: [1, 0], 1: [1, 0] };
+function hand(h) {
+  const C = joints(h).map((p) => cam(...p)),
+    m = [0, 1, 2].map((i) => C.reduce((a, p) => a + p[i], 0) / 21);
   // 認識側の実寸形状: 手の大きさの個人差、傾きの誤差、関節ごとの誤差
-  const po=pose[h];po[0]+=(1+gs()*.02*HARD-po[0])*.2;po[1]+=(gs()*.08*HARD+(HARD>1?.12:0)+(+(E.LEAN??0))-po[1])*.2;
-  const L=C.map(p=>{const q=pix(p);const out=q[1]>474||q[1]<6||q[0]<6||q[0]>634,k=noise+(out?14:0);return{x:(Math.min(655,Math.max(-15,q[0]))+gs()*k)/640,y:(Math.min(492,Math.max(-12,q[1]))+gs()*k)/480,z:0};});
-  L.w=C.map(p=>{const pq=pix(p),ow=pq[1]>474||pq[1]<6||pq[0]<6||pq[0]>634?.007:0;const q=p.map((v,i)=>(v-m[i])*po[0]/SC/1000+gs()*ow);return{x:q[0]+gs()*.001*JN,y:q[1]*Math.cos(po[1])-q[2]*Math.sin(po[1])+gs()*.001*JN,z:q[1]*Math.sin(po[1])+q[2]*Math.cos(po[1])+gs()*.002*JN};});
+  const po = pose[h];
+  po[0] += (1 + gs() * 0.02 * HARD - po[0]) * 0.2;
+  po[1] += (gs() * 0.08 * HARD + (HARD > 1 ? 0.12 : 0) + +(E.LEAN ?? 0) - po[1]) * 0.2;
+  const L = C.map((p) => {
+    const q = pix(p);
+    const out = q[1] > 474 || q[1] < 6 || q[0] < 6 || q[0] > 634,
+      k = noise + (out ? 14 : 0);
+    return {
+      x: (Math.min(655, Math.max(-15, q[0])) + gs() * k) / 640,
+      y: (Math.min(492, Math.max(-12, q[1])) + gs() * k) / 480,
+      z: 0,
+    };
+  });
+  L.w = C.map((p) => {
+    const pq = pix(p),
+      ow = pq[1] > 474 || pq[1] < 6 || pq[0] < 6 || pq[0] > 634 ? 0.007 : 0;
+    const q = p.map((v, i) => ((v - m[i]) * po[0]) / SC / 1000 + gs() * ow);
+    return {
+      x: q[0] + gs() * 0.001 * JN,
+      y: q[1] * Math.cos(po[1]) - q[2] * Math.sin(po[1]) + gs() * 0.001 * JN,
+      z: q[1] * Math.sin(po[1]) + q[2] * Math.cos(po[1]) + gs() * 0.002 * JN,
+    };
+  });
   return L;
 }
-scene=()=>{const m0=els.msg?.textContent??'',at=/止めてください|位置/.test(m0);
-  if(at&&E.TAP&&!stub.tapped){stub.tapped=1;els.c.onpointerdown?.({clientX:200,clientY:150,pointerId:1});}
-  if(at&&E.GONE)return[];
-  if(at&&E.MOVE){wob.forEach((w,i)=>{w[0]=60*Math.sin(now/300+i);});}
-  if(at&&E.BLINK&&now%700>120)return[];
-  let l=(HANDS===1?[1]:[0,1]).filter(h=>rnd()>+dropA&&!(E.FLICK&&h&&now%1300<550));
-  if(E.JIT){const k=+E.JIT;wob.forEach((w,i)=>{if(!api?.ready()){w[0]=k*Math.sin(now/260+i);w[1]=k*Math.cos(now/330+i);}});}
-  l=l.map(hand);if(E.SWAP&&rnd()<.5)l.reverse();return l;};
-const tick=async()=>{const dt=1000/fps;now+=dt*(.85+.3*rnd());if(E.SENSOR!=='0'){const U0=-upc[1],U1=upc[0],U2=upc[2],b=Math.asin(U1),g=Math.atan2(-U0,U2);stub.tiltf?.({beta:b/D+(+(E.TERR??0)),gamma:g/D+(+(E.TERR??0))});}
- const f=cb;cb=null;await f(now,{captureTime:now-20});};
-await els.go.onclick();if(!cb){console.log("起動失敗",els.s.textContent);process.exit(1)}
+scene = () => {
+  const m0 = els.msg?.textContent ?? '',
+    at = /止めてください|位置/.test(m0);
+  if (at && E.TAP && !stub.tapped) {
+    stub.tapped = 1;
+    els.c.onpointerdown?.({ clientX: 200, clientY: 150, pointerId: 1 });
+  }
+  if (at && E.GONE) return [];
+  if (at && E.MOVE) {
+    wob.forEach((w, i) => {
+      w[0] = 60 * Math.sin(now / 300 + i);
+    });
+  }
+  if (at && E.BLINK && now % 700 > 120) return [];
+  let l = (HANDS === 1 ? [1] : [0, 1]).filter(
+    (h) => rnd() > +dropA && !(E.FLICK && h && now % 1300 < 550),
+  );
+  if (E.JIT) {
+    const k = +E.JIT;
+    wob.forEach((w, i) => {
+      if (!api?.ready()) {
+        w[0] = k * Math.sin(now / 260 + i);
+        w[1] = k * Math.cos(now / 330 + i);
+      }
+    });
+  }
+  l = l.map(hand);
+  if (E.SWAP && rnd() < 0.5) l.reverse();
+  return l;
+};
+const tick = async () => {
+  const dt = 1000 / fps;
+  now += dt * (0.85 + 0.3 * rnd());
+  if (E.SENSOR !== '0') {
+    const U0 = -upc[1],
+      U1 = upc[0],
+      U2 = upc[2],
+      b = Math.asin(U1),
+      g = Math.atan2(-U0, U2);
+    stub.tiltf?.({ beta: b / D + +(E.TERR ?? 0), gamma: g / D + +(E.TERR ?? 0) });
+  }
+  const f = cb;
+  cb = null;
+  await f(now, { captureTime: now - 20 });
+};
+await els.go.onclick();
+if (!cb) {
+  console.log('起動失敗', els.s.textContent);
+  process.exit(1);
+}
 // 1打鍵: 90msで上げ、70msで下ろす。隣の指が25〜45%つられる
-let act=null; const taps=[];
-function upd(){lift.forEach(a=>a.fill(0));if(!act)return;const e=(now-act.t)/(api.ready()?+(process.env.FAST??1):1);
-  const a=e<110?e/110:e<150?1:e<220?1-(e-150)/70:0;
-  lift[act.h][act.f]=act.A*a;
+let act = null;
+const taps = [];
+function upd() {
+  lift.forEach((a) => a.fill(0));
+  if (!act) return;
+  const e = (now - act.t) / (api.ready() ? +(process.env.FAST ?? 1) : 1);
+  const a = e < 110 ? e / 110 : e < 150 ? 1 : e < 220 ? 1 - (e - 150) / 70 : 0;
+  lift[act.h][act.f] = act.A * a;
   // つられた指は少し先に動き終わる
-  const e2=e+(E.LAG?-E.LAG*(1+.5*Math.sin(act.t)):25),b=e2<0?0:e2<110?e2/110:e2<150?1:e2<220?1-(e2-150)/70:0;
-  for(const n of[act.f-1,act.f+1])if(n>=0&&n<5)lift[act.h][n]=act.A*act.co*b;
-  if(E.LAG)for(const n of[act.f-2,act.f+2])if(n>=0&&n<5)lift[act.h][n]=act.A*act.co*.7*b;}
-const wait=async(ms,f)=>{const e=now+ms;while(now<e){upd();f?.();await tick();}};
-const tap=async(h,f)=>{act={h,f,t:now,A:(26+rnd()*14)*(api.ready()?+(process.env.SOFT??1):1),co:+(process.env.CO??.25)+.2*rnd()};await wait(520*(api?.ready()?+(process.env.FAST??1):1));act=null;};
-let g=0;const T0=now;let last='';while(!api.ready()&&now-T0<150000&&g++<9000){ if(/叩いて/.test((els.msg?.textContent??els.s?.textContent)))await tap(g%2,1+g%4|0);else if(/滑らせ/.test(els.msg?.textContent)){const q0=now;slideOff=[(E.SMALL?20:60)*Math.sin(now/1700),(E.SMALL?18:70)*Math.sin(now/2600)];await wait(33);}else if(/倒して/.test(els.msg?.textContent)&&!E.STUBBORN){TILT+=.01;setUp();await wait(33);}else if(/離して/.test(els.msg?.textContent)&&away<400&&!E.STUBBORN){away+=4;await wait(33);}else{slideOff=[0,0];await wait(200);}}
-slideOff=[0,0];
-if(api.ready())console.log('合わせ',Math.round((now-T0)/1000)+'秒');
-if(!api.ready()){console.log(JSON.stringify({err:'合わせが終わらない',msg:(els.msg?.textContent??els.s?.textContent)}));process.exit();}
-let ok=0,miss=0,wrong=0,extra=0,delay=[],black=0;
-const N=200;
-for(let i=0;i<N;i++){
-  const h=HANDS===1?1:rnd()<.5?0:1,f=1+(rnd()*4|0);
-  wob.forEach(w=>{w[0]=gs()*1.5;w[1]=gs()*1.5});
-  const reach=E.BLACK?(E.NOFACE?45:-45):0;wob.forEach(w=>{w[1]+=reach});await wait(E.FAST?60:300);
-  const tip=pix(cam(...joints(h)[4+4*f]));
+  const e2 = e + (E.LAG ? -E.LAG * (1 + 0.5 * Math.sin(act.t)) : 25),
+    b = e2 < 0 ? 0 : e2 < 110 ? e2 / 110 : e2 < 150 ? 1 : e2 < 220 ? 1 - (e2 - 150) / 70 : 0;
+  for (const n of [act.f - 1, act.f + 1]) if (n >= 0 && n < 5) lift[act.h][n] = act.A * act.co * b;
+  if (E.LAG)
+    for (const n of [act.f - 2, act.f + 2])
+      if (n >= 0 && n < 5) lift[act.h][n] = act.A * act.co * 0.7 * b;
+}
+const wait = async (ms, f) => {
+  const e = now + ms;
+  while (now < e) {
+    upd();
+    f?.();
+    await tick();
+  }
+};
+const tap = async (h, f) => {
+  act = {
+    h,
+    f,
+    t: now,
+    A: (26 + rnd() * 14) * (api.ready() ? +(process.env.SOFT ?? 1) : 1),
+    co: +(process.env.CO ?? 0.25) + 0.2 * rnd(),
+  };
+  await wait(520 * (api?.ready() ? +(process.env.FAST ?? 1) : 1));
+  act = null;
+};
+let g = 0;
+const T0 = now;
+let last = '';
+while (!api.ready() && now - T0 < 150000 && g++ < 9000) {
+  if (/叩いて/.test(els.msg?.textContent ?? els.s?.textContent))
+    await tap(g % 2, (1 + (g % 4)) | 0);
+  else if (/滑らせ/.test(els.msg?.textContent)) {
+    const q0 = now;
+    slideOff = [
+      (E.SMALL ? 20 : 60) * Math.sin(now / 1700),
+      (E.SMALL ? 18 : 70) * Math.sin(now / 2600),
+    ];
+    await wait(33);
+  } else if (/倒して/.test(els.msg?.textContent) && !E.STUBBORN) {
+    TILT += 0.01;
+    setUp();
+    await wait(33);
+  } else if (/離して/.test(els.msg?.textContent) && away < 400 && !E.STUBBORN) {
+    away += 4;
+    await wait(33);
+  } else {
+    slideOff = [0, 0];
+    await wait(200);
+  }
+}
+slideOff = [0, 0];
+if (api.ready()) console.log('合わせ', Math.round((now - T0) / 1000) + '秒');
+if (!api.ready()) {
+  console.log(
+    JSON.stringify({ err: '合わせが終わらない', msg: els.msg?.textContent ?? els.s?.textContent }),
+  );
+  process.exit();
+}
+let ok = 0,
+  miss = 0,
+  wrong = 0,
+  extra = 0,
+  delay = [],
+  black = 0;
+const N = 200;
+for (let i = 0; i < N; i++) {
+  const h = HANDS === 1 ? 1 : rnd() < 0.5 ? 0 : 1,
+    f = 1 + ((rnd() * 4) | 0);
+  wob.forEach((w) => {
+    w[0] = gs() * 1.5;
+    w[1] = gs() * 1.5;
+  });
+  const reach = E.BLACK ? (E.NOFACE ? 45 : -45) : 0;
+  wob.forEach((w) => {
+    w[1] += reach;
+  });
+  await wait(E.FAST ? 60 : 300);
+  const tip = pix(cam(...joints(h)[4 + 4 * f]));
   // 使う人が見ている鍵(画面の表示)を正解にする
-  const want=api.shown(pix(cam(...joints(h)[0]))[0]/640,f)??api.noteAt(...api.map(api.H,...tip)), n=played.length, t0=now;
-  if([61,63,66,68,70].includes(want))black++;
-  await tap(h,f);
-  const got=played.slice(n);
-  if(!got.length)miss++;else if(got[0].m===want){ok++;delay.push(got[0].t-t0-220*(+(E.FAST??1)));}else wrong++;
-  extra+=Math.max(0,got.length-1);
+  const want =
+      api.shown(pix(cam(...joints(h)[0]))[0] / 640, f) ?? api.noteAt(...api.map(api.H, ...tip)),
+    n = played.length,
+    t0 = now;
+  if ([61, 63, 66, 68, 70].includes(want)) black++;
+  await tap(h, f);
+  const got = played.slice(n);
+  if (!got.length) miss++;
+  else if (got[0].m === want) {
+    ok++;
+    delay.push(got[0].t - t0 - 220 * +(E.FAST ?? 1));
+  } else wrong++;
+  extra += Math.max(0, got.length - 1);
 }
 // 空中: 手を机から浮かせて同じ動きをする(鳴ってはいけない)。25/45/80mm、各40回
-const air=[];
-for(const z of [25,45,80]){const n0=played.length;liftZ=z;wob.forEach(w=>{w[0]=0;w[1]=0});await wait(500);const n1=played.length;
-  for(let i=0;i<40;i++){await wait(120);await tap(HANDS===1?1:i%2,1+(rnd()*4|0));}air.push((played.length-n1)/40);liftZ=0;await wait(400);}
+const air = [];
+for (const z of [25, 45, 80]) {
+  const n0 = played.length;
+  liftZ = z;
+  wob.forEach((w) => {
+    w[0] = 0;
+    w[1] = 0;
+  });
+  await wait(500);
+  const n1 = played.length;
+  for (let i = 0; i < 40; i++) {
+    await wait(120);
+    await tap(HANDS === 1 ? 1 : i % 2, 1 + ((rnd() * 4) | 0));
+  }
+  air.push((played.length - n1) / 40);
+  liftZ = 0;
+  await wait(400);
+}
 // 60秒: 静止と手の移動だけ(鳴ってはいけない)
-const n=played.length;let ph=0;await wait(60000,()=>{ph+=.05;wob[0]=[Math.sin(ph)*25,Math.cos(ph*.7)*14];wob[1]=[Math.sin(ph*.8)*25,Math.sin(ph)*14];});
-delay.sort((a,b)=>a-b);
-const at=(x,y)=>api.map(api.H,...pix(cam(x,y,0)));const a0=at(-60,-DIST),a1=at(60,-DIST),b0=at(0,-DIST-30),b1=at(0,-DIST+50);
-const back=(u,w)=>{const q=api.map(api.Hi,u,w);const sq=[[-100,-DIST-60],[100,-DIST-60],[100,-DIST+60],[-100,-DIST+60]];return api.map(api.homography(sq.map(p=>pix(cam(...p,0))),sq),...q);};
-const wd=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);const mm={表示の鍵幅:+(wd(back(4,.2),back(8,.2))/4).toFixed(1),表示の奥行:+(wd(back(6,.1),back(6,.5))/.4).toFixed(0)};
-const nd=api.desk?Math.acos(Math.min(1,api.desk.n.reduce((q,v,i)=>q+v*upc[i],0)))/D:null;
-const yv=api.desk&&api.desk.ux;const tx=cam(Math.cos(YAW),Math.sin(YAW),0).map((v,i)=>v-cam(0,0,0)[i]);
-console.log(JSON.stringify({...mm,向き誤差:yv&&+(Math.acos(Math.min(1,yv.reduce((q,v,i)=>q+v*tx[i],0)))/D).toFixed(1),三次元:!!api.desk,角度誤差:nd&&+nd.toFixed(1),高さ誤差mm:api.desk&&Math.round(api.desk.d+7-HGT),画角:+api.fk.toFixed(3),鍵幅mm:+(120/(a1[0]-a0[0])).toFixed(1),奥行mm:+(80/(b1[1]-b0[1])).toFixed(0),横流れ鍵:+((b1[0]-b0[0])).toFixed(2),鍵数:api.N,tol:api.desk&&Math.round(api.desk.tol)}));
-if(E.DBG)console.log("離した",away,"しきい",els.sens.value,els.res?.textContent?.slice(0,200));
-console.log(JSON.stringify({ok:ok/N,miss:miss/N,wrong:wrong/N,推定上向き:api.up&&Math.round(Math.asin(api.up[2])*57.3),extra:extra/N,air,blackAtRest:black/N,ghostPerMin:played.length-n,delayMs:Math.round(delay[delay.length>>1]),sens:els.sens.value}));
+const n = played.length;
+let ph = 0;
+await wait(60000, () => {
+  ph += 0.05;
+  wob[0] = [Math.sin(ph) * 25, Math.cos(ph * 0.7) * 14];
+  wob[1] = [Math.sin(ph * 0.8) * 25, Math.sin(ph) * 14];
+});
+delay.sort((a, b) => a - b);
+const at = (x, y) => api.map(api.H, ...pix(cam(x, y, 0)));
+const a0 = at(-60, -DIST),
+  a1 = at(60, -DIST),
+  b0 = at(0, -DIST - 30),
+  b1 = at(0, -DIST + 50);
+const back = (u, w) => {
+  const q = api.map(api.Hi, u, w);
+  const sq = [
+    [-100, -DIST - 60],
+    [100, -DIST - 60],
+    [100, -DIST + 60],
+    [-100, -DIST + 60],
+  ];
+  return api.map(
+    api.homography(
+      sq.map((p) => pix(cam(...p, 0))),
+      sq,
+    ),
+    ...q,
+  );
+};
+const wd = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const mm = {
+  表示の鍵幅: +(wd(back(4, 0.2), back(8, 0.2)) / 4).toFixed(1),
+  表示の奥行: +(wd(back(6, 0.1), back(6, 0.5)) / 0.4).toFixed(0),
+};
+const nd = api.desk
+  ? Math.acos(
+      Math.min(
+        1,
+        api.desk.n.reduce((q, v, i) => q + v * upc[i], 0),
+      ),
+    ) / D
+  : null;
+const yv = api.desk && api.desk.ux;
+const tx = cam(Math.cos(YAW), Math.sin(YAW), 0).map((v, i) => v - cam(0, 0, 0)[i]);
+console.log(
+  JSON.stringify({
+    ...mm,
+    向き誤差:
+      yv &&
+      +(
+        Math.acos(
+          Math.min(
+            1,
+            yv.reduce((q, v, i) => q + v * tx[i], 0),
+          ),
+        ) / D
+      ).toFixed(1),
+    三次元: !!api.desk,
+    角度誤差: nd && +nd.toFixed(1),
+    高さ誤差mm: api.desk && Math.round(api.desk.d + 7 - HGT),
+    画角: +api.fk.toFixed(3),
+    鍵幅mm: +(120 / (a1[0] - a0[0])).toFixed(1),
+    奥行mm: +(80 / (b1[1] - b0[1])).toFixed(0),
+    横流れ鍵: +(b1[0] - b0[0]).toFixed(2),
+    鍵数: api.N,
+    tol: api.desk && Math.round(api.desk.tol),
+  }),
+);
+if (E.DBG)
+  console.log('離した', away, 'しきい', els.sens.value, els.res?.textContent?.slice(0, 200));
+console.log(
+  JSON.stringify({
+    ok: ok / N,
+    miss: miss / N,
+    wrong: wrong / N,
+    推定上向き: api.up && Math.round(Math.asin(api.up[2]) * 57.3),
+    extra: extra / N,
+    ...(api.errors() ? { エラー: api.errors() } : {}),
+    air,
+    blackAtRest: black / N,
+    ghostPerMin: played.length - n,
+    delayMs: Math.round(delay[delay.length >> 1]),
+    sens: els.sens.value,
+  }),
+);
