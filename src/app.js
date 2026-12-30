@@ -72,6 +72,17 @@ function noteAt(u, w) {
 const strikeThreshold = () => 0.09 / +byId('sens').value; // 打鍵とみなす下がり幅(手の大きさ比)
 const isInFrame = (p) => p.x > 0.015 && p.x < 0.985 && p.y > 0.02 && p.y < 0.965; // 端で切れた指先は当てずっぽうになる
 const isHandMeasurable = (lm) => hasEnoughJoints(lm);
+// 指先・第一関節・第二関節の上下の動きの比。ぶれを減らすため、重みつきで1つにまとめる
+const JOINT_GAINS = [1, 0.67, 0.37];
+const PALM_JOINTS = [5, 9, 13, 17];
+// 直前の打鍵の深さに対し、何割より浅い動きを「つられ・跳ね返り」とみなすか。
+// 小指で打つと薬指は平均64%(標準偏差29%)つられるので、この組だけ厳しくする(docs/RESEARCH.md)
+const LITTLE_FINGER = 4;
+const RING_FINGER = 3;
+const echoRatio = (from, to) => {
+  if (from === to) return 0.5;
+  return from === LITTLE_FINGER && to === RING_FINGER ? 0.93 : 0.75;
+};
 function detectStrikes(lm, hand, t, seen) {
   const P = lm.map((p) => [p.x * canvas.width, p.y * canvas.height]);
   const now = Math.max(
@@ -97,7 +108,7 @@ function detectStrikes(lm, hand, t, seen) {
   }
   S.size += (now - S.size) * 0.1;
   S.w = P[0]; // 大きさは急に変わらないので、ならして使う
-  // 関節の動きは指先より小さいので、その分だけ拡大する。使う関節が変わったら測り直す
+  // 使う関節が変わったら測り直す
   S.use ??= [0, 0, 0, 0, 0];
   S.back ??= [0, 0, 0, 0, 0];
   TIP_JOINTS.forEach((i, f) => {
@@ -110,12 +121,24 @@ function detectStrikes(lm, hand, t, seen) {
       S.fingers.forEach((s) => (s.cand = null));
     } else if (best === S.use[f]) S.back[f] = 0;
   });
+  // 基準は付け根1点でなく掌の4点。その指の付け根とのずれは、手の傾きに合わせてゆっくり追う
+  const palm = (project) => PALM_JOINTS.reduce((sum, j) => sum + project(P[j]), 0) / 4;
   const y = TIP_JOINTS.map((i, f) => {
-    const k = Math.min(2, S.use[f]);
     const [a, b] = pressDirection(P[i]);
-    const q = P[BASE_JOINTS[f]];
-    const j = P[i - k];
-    return (((j[0] - q[0]) * a + (j[1] - q[1]) * b) / S.size) * [1, 1.5, 2.7][k];
+    const dotDown = (p) => (p[0] * a + p[1] * b) / S.size;
+    const own = dotDown(P[BASE_JOINTS[f]]) - palm(dotDown);
+    S.offset ??= [];
+    S.offset[f] = S.offset[f] === undefined ? own : S.offset[f] + (own - S.offset[f]) * 0.15;
+    const base = palm(dotDown) + S.offset[f];
+    // 指先・第一関節・第二関節の動きは比例するので、最小二乗で1つの上下量にまとめる
+    let sum = 0;
+    let weight = 0;
+    JOINT_GAINS.forEach((gain, k) => {
+      if (k < S.use[f] || (!f && k === 2) || lm[i - k].cut) return;
+      sum += gain * (dotDown(P[i - k]) - base);
+      weight += gain * gain;
+    });
+    return weight ? sum / weight : 0;
   });
   const z = fingertipHeights(lm);
   const level = z && median(z.slice(1));
@@ -142,7 +165,7 @@ function detectStrikes(lm, hand, t, seen) {
   }
   const inside = S.use.map((k) => k < 3);
   const seenTips = hasEnoughJoints(lm) ? inside.filter(Boolean).length : 0;
-  const need = Math.max(strikeThreshold(), (S.jit ?? 0) * 4.5);
+  const need = Math.max(strikeThreshold(), (S.jit ?? 0) * 3);
   const hits = [];
   if (calibration) {
     const m = Math.max(...drop.slice(1));
@@ -188,7 +211,7 @@ function detectStrikes(lm, hand, t, seen) {
     const since = S.last ? t - S.last.t : 1e9;
     const echo =
       since < 450 && !isChordMode
-        ? S.last.drop * (S.last.f === f ? 0.5 : 0.75) * (1 - Math.max(0, since - 300) / 150)
+        ? S.last.drop * echoRatio(S.last.f, f) * (1 - Math.max(0, since - 300) / 150)
         : 0;
     const min = Math.max(f ? need : need * 1.4, echo);
     if (!inside[f] || seenTips < 3 || !calm || drop[f] < min || t - (s.freed ?? -1e9) < 60) {
@@ -198,7 +221,7 @@ function detectStrikes(lm, hand, t, seen) {
     s.cand ??= { t, peak: 0, pos: [], z: [], drop: 0 };
     s.cand.peak = Math.max(s.cand.peak, speed[f]);
     s.cand.drop = Math.max(s.cand.drop, drop[f]);
-    if (speed[f] < Math.max(0.35, s.cand.peak * 0.3)) {
+    if (speed[f] < Math.max(0.35, s.cand.peak * 0.45)) {
       s.cand.pos.push(P[TIP_JOINTS[f]]);
       if (z) {
         // 手全体の高さは打鍵の間ほとんど変わらないので、直近を平均して奥行きのぶれを減らす
@@ -206,7 +229,11 @@ function detectStrikes(lm, hand, t, seen) {
         s.cand.z.push(z[f] - level + lv.reduce((a, b) => a + b, 0) / lv.length);
       }
     } // 止まってからの位置だけで鍵を決める
-    if (s.cand.pos.length && t - s.cand.t > (s.cand.pos.length > 1 ? 25 : 60)) hits.push({ s, f });
+    if (
+      s.cand.pos.length &&
+      t - s.cand.t > (s.cand.pos.length > 1 ? 25 : Math.min(60, averageFrameMs * 0.9))
+    )
+      hits.push({ s, f });
   });
   if (hits.length && t - S.lock > (isChordMode ? 0 : 150)) {
     // つられて動いた指が先に止まっても鳴らさない。まだ下りている途中の指とも深さを比べる
@@ -1059,7 +1086,7 @@ function trackHands(list, t) {
       const q = h.raw?.[j] ?? h.lm[j];
       const ad = 1 / (1 + 1 / (6.283 * 6 * dt));
       h.v[j] += ad * (Math.hypot(p.x - q.x, p.y - q.y) / dt - h.v[j]);
-      const cut = 2.5 + 45 * Math.max(0, h.v[j] - 0.06);
+      const cut = 2 + 35 * Math.max(0, h.v[j] - 0.06);
       const a = 1 / (1 + 1 / (6.283 * cut * dt));
       return { x: q.x + a * (p.x - q.x), y: q.y + a * (p.y - q.y) };
     });

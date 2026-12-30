@@ -330,6 +330,36 @@ if (!cb) {
 // 1打鍵: 90msで上げ、70msで下ろす。隣の指が25〜45%つられる
 let act = null;
 const taps = [];
+const ENSLAVING = {
+  1: [
+    [0, 0],
+    [1, 0],
+    [0.21, 0.09],
+    [0.07, 0.05],
+    [0.03, 0.03],
+  ],
+  2: [
+    [0, 0],
+    [0.25, 0.11],
+    [1, 0],
+    [0.4, 0.15],
+    [0.1, 0.05],
+  ],
+  3: [
+    [0, 0],
+    [0.13, 0.21],
+    [0.38, 0.3],
+    [1, 0],
+    [0.31, 0.21],
+  ],
+  4: [
+    [0, 0],
+    [0.09, 0.05],
+    [0.25, 0.14],
+    [0.64, 0.29],
+    [1, 0],
+  ],
+};
 function upd() {
   lift.forEach((a) => a.fill(0));
   if (!act) return;
@@ -343,6 +373,16 @@ function upd() {
   if (E.LAG)
     for (const n of [act.f - 2, act.f + 2])
       if (n >= 0 && n < 5) lift[act.h][n] = act.A * act.co * 0.7 * b;
+  // 実測のつられ(平均, 標準偏差)。行=動かした指、列=つられた指。親指は測定なし
+  // 関節角の割合で、楽器経験の短い13人(PMC5167409)。遅れの実測は見つからず、0〜80msと仮定
+  if (E.ENSLAVE)
+    ENSLAVING[act.f]?.forEach(([mean, sd], n) => {
+      if (n === act.f || !mean) return;
+      const ratio = Math.min(0.95, Math.max(0, mean + sd * Math.sin(act.t * 1.7 + n * 2.3)));
+      const d = e - 40 * (1 + Math.sin(act.t + n));
+      const pose = d < 0 ? 0 : d < 110 ? d / 110 : d < 150 ? 1 : d < 220 ? 1 - (d - 150) / 70 : 0;
+      lift[act.h][n] = act.A * ratio * pose;
+    });
 }
 const wait = async (ms, f) => {
   const e = now + ms;
