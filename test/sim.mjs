@@ -66,8 +66,9 @@ function upd(){lift.forEach(a=>a.fill(0));if(!act)return;const e=(now-act.t)/(ap
   const a=e<110?e/110:e<150?1:e<220?1-(e-150)/70:0;
   lift[act.h][act.f]=act.A*a;
   // つられた指は少し先に動き終わる
-  const e2=e+25,b=e2<110?e2/110:e2<150?1:e2<220?1-(e2-150)/70:0;
-  for(const n of[act.f-1,act.f+1])if(n>=0&&n<5)lift[act.h][n]=act.A*act.co*b;}
+  const e2=e+(E.LAG?-E.LAG*(1+.5*Math.sin(act.t)):25),b=e2<0?0:e2<110?e2/110:e2<150?1:e2<220?1-(e2-150)/70:0;
+  for(const n of[act.f-1,act.f+1])if(n>=0&&n<5)lift[act.h][n]=act.A*act.co*b;
+  if(E.LAG)for(const n of[act.f-2,act.f+2])if(n>=0&&n<5)lift[act.h][n]=act.A*act.co*.7*b;}
 const wait=async(ms,f)=>{const e=now+ms;while(now<e){upd();f?.();await tick();}};
 const tap=async(h,f)=>{act={h,f,t:now,A:(26+rnd()*14)*(api.ready()?+(process.env.SOFT??1):1),co:+(process.env.CO??.25)+.2*rnd()};await wait(520*(api?.ready()?+(process.env.FAST??1):1));act=null;};
 let g=0;const T0=now;let last='';while(!api.ready()&&now-T0<150000&&g++<9000){ if(/叩いて/.test((els.msg?.textContent??els.s?.textContent)))await tap(g%2,1+g%4|0);else if(/滑らせ/.test(els.msg?.textContent)){const q0=now;slideOff=[(E.SMALL?20:60)*Math.sin(now/1700),(E.SMALL?18:70)*Math.sin(now/2600)];await wait(33);}else if(/倒して/.test(els.msg?.textContent)&&!E.STUBBORN){TILT+=.01;setUp();await wait(33);}else if(/離して/.test(els.msg?.textContent)&&away<400&&!E.STUBBORN){away+=4;await wait(33);}else{slideOff=[0,0];await wait(200);}}

@@ -23,7 +23,7 @@ body:not(.dbg) #res{display:none}
 <div id="bar" hidden><span id="msg"></span><label>感度 <input id="sens" type="range" min="0.4" max="3" step="0.05" value="1.2" style="width:80px"></label><label>机の傾き <input id="aT" type="range" min="-25" max="25" value="0" style="width:90px"></label><label>向き <input id="aR" type="range" min="-30" max="30" value="0" style="width:90px"></label><label>大きさ <input id="aS" type="range" min="60" max="150" value="100" style="width:90px"></label><button id="view">表示</button><button id="flip">上下反転</button><button id="kfl">鍵盤の上下</button><button id="mir">左右反転</button><button id="wz">おまかせ合わせ</button><button id="tch">接触合わせ</button><label>接触mm <input id="tol" type="range" min="5" max="40" value="20" style="width:70px"></label><button id="d3">3D高さ</button><button id="chd">和音オフ</button><button id="tape">メジャー</button><button id="a4">実寸合わせ</button><button id="ali">音合わせ</button><button id="exm">採点する</button><button id="cal">キャリブ</button><button id="desk">机を検出</button><button id="nxt" hidden>次へ</button><button id="set">設定</button><button id="redo">ここに置く</button></div>
 <div id="res"></div>
 <div id="mark" hidden></div>
-<div id="start"><p id="s">スマホを手の奥に横向きで立てて、机で弾きます。</p><button id="go">開始</button><small>版19</small></div>
+<div id="start"><p id="s">スマホを手の奥に横向きで立てて、机で弾きます。</p><button id="go">開始</button><strong>版20</strong></div>
 <div id="rot">スマホを横向きにしてください。</div>
 <video id="v" playsinline muted hidden></video>
 <script type="module">
@@ -141,7 +141,9 @@ function press(lm,hand,t,seen){
       return;
     }
     if(cal&&cal.step!==2)return;
-    const min=f?need:need*1.4;
+    // 直前に鳴らした指につられた浅い動きを除く。時間とともに元のしきい値へ戻す
+    const since=S.last?t-S.last.t:1e9, echo=since<450&&!chord?S.last.drop*(S.last.f===f?.5:.75)*(1-Math.max(0,since-300)/150):0;
+    const min=Math.max(f?need:need*1.4,echo);
     if(!inside[f]||seenTips<3||!calm||drop[f]<min||t-(s.freed??-1e9)<60){s.cand=null;return;}
     s.cand??={t,peak:0,pos:[],z:[],drop:0};
     s.cand.peak=Math.max(s.cand.peak,speed[f]);s.cand.drop=Math.max(s.cand.drop,drop[f]);
@@ -158,7 +160,8 @@ function press(lm,hand,t,seen){
       if(x){if(x.s.cand.z.length)((cal.z??={})[sideOf(lm)*5+x.f]??=[]).push(mid(x.s.cand.z));S.lock=t;S.fingers.forEach(s=>s.cand=null);}
       return;
     }
-    const pick=hits.filter(x=>drop[x.f]>=best*(chord?.6:.999));
+    const deep=Math.max(...S.fingers.map(s=>s.cand?.drop??0));
+    const pick=hits.filter(x=>Math.max(drop[x.f],x.s.cand.drop)>=Math.max(best,deep)*(chord?.6:.999));
     for(const {s,f} of chord?pick:pick.slice(0,1)){
       const [u,w]=s.at??map(H,mid(s.cand.pos.map(p=>p[0])),mid(s.cand.pos.map(p=>p[1])));
       if(ground?!(s.cand.z.length&&mid(s.cand.z)<=touchLimit()):drop[f]<need*1.6)continue;   // 机から明らかに浮いている
@@ -168,7 +171,7 @@ function press(lm,hand,t,seen){
         if(m!==null){exam?.log.push({t:performance.now(),hand,f,m});if(!chord)S.fingers.forEach(o=>{if(o.voice){release(o.voice);o.voice=null;}});   // 単音では前の音を止める
           s.voice=play(m,Math.min(1,Math.max(0,(s.cand.drop/need-1)/2.5)));s.low=y[f];s.drop=drop[f];}
       }
-      S.lock=t;
+      S.lock=t;S.last={t,drop:Math.max(s.cand?.drop??0,drop[f]),f};
     }
     if(S.lock===t)S.fingers.forEach(s=>s.cand=null);
   }
@@ -715,6 +718,8 @@ function alignTap(u,t){
   pts=next;fit();note='音合わせ完了';
 }
 // おまかせ合わせ: 紙を自動で見つけ、接触と感度の測定まで順に進める
+let handCount=2;
+function setHands(n){if(n===handCount||!hands?.setOptions)return;handCount=n;hands.setOptions({numHands:n}).catch?.(()=>{});}
 let wiz=null, said='';
 // 時間切れや「次へ」の時: 直前に見えていた手の位置で必ず鍵盤を置く。手を一度も見ていなければ中央に置く
 const recent=[];
@@ -737,7 +742,7 @@ function say(text){
   if(!window.speechSynthesis)return;
   speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(key);u.lang='ja-JP';speechSynthesis.speak(u);
 }
-function startWizard(){reset();note='';nodBase=null;scan={dots:[],D:null,at:0,hits:[0,0]};slide=null;contact=null;fk=.72;wiz={step:'aim',ok:0,t:performance.now(),hit:0,last:null};}
+function startWizard(){setHands(2);reset();note='';nodBase=null;scan={dots:[],D:null,at:0,hits:[0,0]};slide=null;contact=null;fk=.72;wiz={step:'aim',ok:0,t:performance.now(),hit:0,last:null};}
 function findPaper(){
   const W=160,h=Math.round(c.height*W/c.width);
   if(small.height!==h)small.height=h;
@@ -816,7 +821,7 @@ let exam=null, lastExam='';
 const FNAME=['親指','人差し指','中指','薬指','小指'];
 function startExam(){
   if(wiz||cal||!H){note='合わせが終わってから採点できます';return;}
-  exam={log:[],q:null,i:0,t:0,phase:'ready',hands:0,right:0,wrongKey:0,otherFinger:0,miss:0,extra:0,ghost:0,by:{}};lastExam='';
+  exam={log:[],q:null,i:0,t:0,phase:'ready',hands:0,right:0,wrongKey:0,otherFinger:0,kind:[0,0,0],miss:0,extra:0,ghost:0,by:{}};lastExam='';
 }
 // 弾く人の右手は、内カメラの映像では左側に写る
 const rightFirst=()=>tracks.filter(h=>state.has(h.id)).sort((a,b)=>a.lm[0].x-b.lm[0].x);
@@ -844,6 +849,7 @@ function examStep(lms,t){
     else if(q.key!==null&&good.m!==q.key)E.wrongKey++;
     else{E.right++;b[0]++;}
     E.extra+=Math.max(0,L.length-1);
+    const skip=good??L[0];L.forEach(e=>{if(e!==skip)E.kind[e.hand!==q.id?2:e.f===q.f?0:1]++;});
     E.q=null;E.t=t;
     if(++E.i>=E.list.length){E.phase='rest';E.log=[];}
     return'次';
@@ -852,7 +858,7 @@ function examStep(lms,t){
   E.ghost=E.log.length;
   const n=E.list.length, score=Math.round(100*E.right/(n+E.extra+E.ghost));
   const weak=Object.entries(E.by).filter(([,b])=>b[0]<b[1]).map(([k,b])=>`${k}${b[0]}/${b[1]}`).join(' ');
-  lastExam=`${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}　勝手に${E.ghost}${weak?'　苦手：'+weak:''}　版19 ${desk?'3D':'2D'} 上向き${up?Math.round(Math.asin(up[2])*57.3)+'°':'不明'} 毎秒${Math.round(1000/gap)}枚 処理${cost|0}ms 感度${(+$('sens').value).toFixed(2)}`;
+  lastExam=`${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${weak?'　苦手：'+weak:''}　版20 ${desk?'3D':'2D'} 接触確認${ground?touchLimit().toFixed(0)+'mm':'なし'} 上向き${up?Math.round(Math.asin(up[2])*57.3)+'°':'不明'} 毎秒${Math.round(1000/gap)}枚 処理${cost|0}ms 感度${(+$('sens').value).toFixed(2)}`;
   exam=null;say(score+'点です');
 }
 function runGuide(lms,t){
@@ -914,6 +920,7 @@ function runGuide(lms,t){
   }
   if(cal)return calStep(t)??'準備できました';
   wiz=null;note='合わせ完了。弾けます';say(note);
+  setHands(Math.max(1,Math.min(2,lastL?.at(-1)?.lms.length??2)));
 }
 // ===== 体の骨格(頭・肩・腕・胴) =====
 // 打鍵の判定を遅らせないよう間引いて動かし、指が下りている間は休む
@@ -982,10 +989,10 @@ function step(now,meta){
   const name=m=>['ド','ド#','レ','レ#','ミ','ファ','ファ#','ソ','ソ#','ラ','ラ#','シ'][m%12]+(m>=72?'(高)':m<60?'(低)':'');
   const under=H?lms.map((lm,n)=>`手${n+1}: `+TIPS.map((i,f)=>{const m=noteAt(...map(H,lm[i].x*c.width,lm[i].y*c.height));return'親人中薬小'[f]+(m===null?'−':name(m));}).join(' ')):[];
   const playing=[];state.forEach(h=>h.fingers.forEach(f=>f.voice&&playing.push(name(f.voice.note))));
-  $('res').textContent=`版19${oops?' 問題:'+oops:''}／上向き${up?Math.round(Math.asin(up[2])*57.3)+'°':'不明(センサーなし)'}／接触${ground?`確認中(${touchLimit().toFixed(0)}mmまで)`:'未確認'} 指の高さ ${lms.map(lm=>(heights(lm)??[]).slice(1).map(v=>Math.round(v)).join(',')).join(' | ')||'−'}／${desk?`3D 机の角度${Math.round(Math.asin(Math.min(1,Math.abs(desk.n[2])))*57.3)}° カメラの高さ${((desk.d+7)/10).toFixed(0)}cm${slide?.sensor?'(センサー)':'(手から推定)'} 画角${fk.toFixed(2)}`:'2D'}／鍵盤${H?'あり':'なし'}／手${lms.length}本／${bodyText(t)}／毎秒${Math.round(1000/gap)}枚 処理${cost|0}ms／音 ${playing.join(' ')||'−'}${under.length?'／'+under.join('／'):''}`;
+  $('res').textContent=`版20${oops?' 問題:'+oops:''}／上向き${up?Math.round(Math.asin(up[2])*57.3)+'°':'不明(センサーなし)'}／接触${ground?`確認中(${touchLimit().toFixed(0)}mmまで)`:'未確認'} 指の高さ ${lms.map(lm=>(heights(lm)??[]).slice(1).map(v=>Math.round(v)).join(',')).join(' | ')||'−'}／${desk?`3D 机の角度${Math.round(Math.asin(Math.min(1,Math.abs(desk.n[2])))*57.3)}° カメラの高さ${((desk.d+7)/10).toFixed(0)}cm${slide?.sensor?'(センサー)':'(手から推定)'} 画角${fk.toFixed(2)}`:'2D'}／鍵盤${H?'あり':'なし'}／手${lms.length}本／${bodyText(t)}／毎秒${Math.round(1000/gap)}枚 処理${cost|0}ms／音 ${playing.join(' ')||'−'}${under.length?'／'+under.join('／'):''}`;
   lat=lat*.9+(performance.now()-(meta?.captureTime??t))*.1;
   $('msg').textContent=guide?guide:H?`${note?note+'／':''}${provisional?'手を机に置いて1秒で面を合わせます／':''}${desk?'':'丸をドラッグで調整／'}遅れ 約${lat|0}ms ${sustain?'／ペダル中':''}${why?'／'+why:''}`:a4?`A4用紙を横向きに置き「${NAMES[pts.length]}」の角をタップ`:pts.length?`次は「${NAMES[pts.length]}」をタップ`:note||'手を机に置いて1秒止めると鍵盤が出ます（四隅タップでも可）';
-  if(!guide&&H&&!$('bar').classList.contains('open'))$('msg').textContent=tape?note:gap>50?'映像が遅いです。手元を明るくしてください':lms.length&&!lms.some(usable)?'手がほとんど映っていません。手を少し体のほうへ':sustain?'ペダル中':up&&up[2]>.45?`スマホが${Math.round(Math.asin(up[2])*57.3)}°上向きで、指が映りません（25°以下で弾けます）`:why||'弾けます';
+  if(!guide&&H&&!$('bar').classList.contains('open'))$('msg').textContent=tape?note:gap>50?'映像が遅いです。手元を明るくしてください':lms.length&&!lms.some(usable)?'手がほとんど映っていません。手を少し体のほうへ':sustain?'ペダル中':up&&up[2]>.45?`スマホが${Math.round(Math.asin(up[2])*57.3)}°上向きで、指が映りません（25°以下で弾けます）`:why||'弾けます（版20）';
 }
 // 途中で問題が起きても映像と案内を止めない
 let oops='';
@@ -1036,7 +1043,7 @@ $('desk').onclick=findDesk;
 const VIEWS=['机の上 3D','元の画面 2D','鍵盤だけ','上からの図'];let view=0;
 function setView(n){
   view=n;big=Math.max(0,n-1);drag=-1;$('view').textContent='表示：'+VIEWS[n];
-  const want=n===0||(n>1&&mode3);
+  const want=n!==1;                                // 2Dにするのは「元の画面 2D」を選んだ時だけ
   if(want!==mode3){mode3=want;if(lastL&&H){state.forEach(S=>S.fingers.forEach(f=>release(f.voice)));state.clear();guard('配置',()=>place(lastL));}}
   try{localStorage.setItem('view',n);}catch{}
 }
@@ -1091,7 +1098,7 @@ $('go').onclick=async()=>{
     const V=await import(base+'/vision_bundle.mjs');
     const files=await V.FilesetResolver.forVisionTasks(base+'/wasm');
     const model=n=>({baseOptions:{modelAssetPath:`https://storage.googleapis.com/mediapipe-models/${n}/float16/1/${n.split('/')[1]}.task`,delegate:'GPU'},runningMode:'VIDEO'});
-    hands=await V.HandLandmarker.createFromOptions(files,{...model('hand_landmarker/hand_landmarker'),numHands:2,minHandDetectionConfidence:.5,minHandPresenceConfidence:.6,minTrackingConfidence:.6});
+    hands=await V.HandLandmarker.createFromOptions(files,{...model('hand_landmarker/hand_landmarker'),numHands:2,minHandDetectionConfidence:.5,minHandPresenceConfidence:.5,minTrackingConfidence:.45});
     face=await V.FaceLandmarker.createFromOptions(files,model('face_landmarker/face_landmarker'));
     // 体の認識は後から読み込む。失敗してもピアノは使える
     V.PoseLandmarker?.createFromOptions(files,model('pose_landmarker/pose_landmarker_lite')).then(p=>poser=p).catch(()=>{});
