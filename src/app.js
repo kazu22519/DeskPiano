@@ -195,6 +195,18 @@ function detectStrikes(lm, hand, t, seen) {
     let [u, w] = applyHomography(pixelToKey, ...P[TIP_JOINTS[f]]);
     s.at = null;
     s.uw = [u, w];
+    // 指が鍵に乗っている間の位置をならして覚える。1コマごとの揺れで隣の鍵に見えるのを防ぐ
+    if (!calm) s.steady = null;
+    else if (!S.use[f]) {
+      s.steady ??= { u, w, count: 0 };
+      if (drop[f] < need * 0.6 || s.voice) {
+        const rate = Math.max(0.08, 1 / ++s.steady.count);
+        s.steady.u += (u - s.steady.u) * rate;
+      }
+      if (Math.abs(u - s.steady.u) > 0.5 || Math.abs(w - s.steady.w) > 0.12)
+        s.steady = { u, w, count: 1 };
+      s.uw = [s.steady.u, w];
+    }
     if (S.use[f]) {
       if (k3) u = k3[f][0];
       if (!calm) s.pu = undefined;
@@ -264,13 +276,14 @@ function detectStrikes(lm, hand, t, seen) {
         Math.max(drop[x.f], x.s.cand.drop) >= Math.max(best, deep) * (isChordMode ? 0.6 : 0.999),
     );
     for (const { s, f } of isChordMode ? pick : pick.slice(0, 1)) {
-      const [u, w] =
+      const [landedU, w] =
         s.at ??
         applyHomography(
           pixelToKey,
           median(s.cand.pos.map((p) => p[0])),
           median(s.cand.pos.map((p) => p[1])),
         );
+      const u = !s.at && s.steady?.count > 3 ? s.steady.u : landedU;
       if (
         contactPlane
           ? !(s.cand.z.length && median(s.cand.z) <= contactTolerance())
