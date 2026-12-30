@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>机ピアノ 診断</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 16px;
+        background: #10151c;
+        color: #eef2f6;
+        font:
+          16px/1.6 system-ui,
+          sans-serif;
+      }
+      button {
+        font-size: 18px;
+        padding: 10px 22px;
+        border: 0;
+        border-radius: 8px;
+        background: #f2c14e;
+        color: #10151c;
+      }
+      canvas {
+        width: 200px;
+        border: 1px solid #456;
+      }
+      video {
+        position: fixed;
+        left: 0;
+        bottom: 0;
+        width: 2px;
+        height: 2px;
+        opacity: 0.01;
+      }
+      video.gone {
+        display: none;
+      }
+      #list {
+        padding: 0;
+        list-style: none;
+      }
+      #list li {
+        border-top: 1px solid #334;
+        padding: 6px 0;
+      }
+      .bad {
+        color: #ff9a8a;
+      }
+      .good {
+        color: #7fe0a0;
+      }
+    </style>
+  </head>
+  <body>
+    <h1 style="font-size: 20px; margin: 0 0 8px">机ピアノ 診断（1）</h1>
+    <p id="state">
+      疑わしい作りを1つずつ試します。約3分です。手をカメラに映したまま待ってください。ほかのカメラのタブは閉じてください。
+    </p>
+    <p><button id="run">診断を始める</button> <button id="reset">最初から</button></p>
+    <video id="camera" playsinline muted></video>
+    <canvas id="screen" width="640" height="480"></canvas>
+    <ul id="list"></ul>
+    <script type="module" src="./src/diag.js"></script>
+  </body>
+</html>

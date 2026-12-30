@@ -5,6 +5,8 @@ const browserGlobals = Object.fromEntries(
     'SpeechSynthesisUtterance',
     'URL',
     'Worker',
+    'URLSearchParams',
+    'clearInterval',
     'clearTimeout',
     'console',
     'createImageBitmap',
