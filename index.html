@@ -48,8 +48,13 @@ function homography(src,dst){
   return [...A.map((r,i)=>r[8]/r[i]),1];
 }
 const map=(M,x,y)=>{const d=M[6]*x+M[7]*y+M[8];return[(M[0]*x+M[1]*y+M[2])/d,(M[3]*x+M[4]*y+M[5])/d]};
+function setKeys(two){
+  const oct=two?2:1, root=two?48:60;WHITE.length=0;for(const b in BLACK)delete BLACK[b];
+  for(let o=0;o<oct;o++){[0,2,4,5,7,9,11].forEach(n=>WHITE.push(root+12*o+n));[[1,1],[2,3],[4,6],[5,8],[6,10]].forEach(([b,n])=>BLACK[b+7*o]=root+12*o+n);}
+  WHITE.push(root+12*oct);UV[1][0]=UV[2][0]=WHITE.length;
+}
 function noteAt(u,w){
-  if(u<0||u>=8||w<-.3||w>1.3)return null;
+  if(u<0||u>=WHITE.length||w<-.3||w>1.3)return null;
   if(w>.37){const b=Math.round(u);if(BLACK[b]&&Math.abs(u-b)<.29)return BLACK[b];}
   return WHITE[u|0];
 }
@@ -86,7 +91,7 @@ function press(lm,hand,t,seen){
   seen.add(hand);
   if(S.hist.length&&t-S.hist.at(-1).t>130){S.hist=[];S.fingers.forEach(s=>s.cand=null);}
   S.size+=(now-S.size)*.1;S.w=P[0];           // 大きさは急に変わらないので、ならして使う
-  const y=TIPS.map((i,f)=>(P[i][1]-P[BASE[f]][1])/S.size);
+  const y=TIPS.map((i,f)=>{const [a,b]=downAt(P[i]),q=P[BASE[f]];return((P[i][0]-q[0])*a+(P[i][1]-q[1])*b)/S.size;}), z=heights(lm);
   S.hist.push({t,y,w:P[0],tip:TIPS.map(i=>P[i])});
   while(t-S.hist[0].t>260)S.hist.shift();
   const h=S.hist, n=h.length;
@@ -112,9 +117,9 @@ function press(lm,hand,t,seen){
     if(cal)return;
     const min=f?need:need*1.4;
     if(!calm||drop[f]<min||t-(s.freed??-1e9)<60){s.cand=null;return;}
-    s.cand??={t,peak:0,pos:[],drop:0};
+    s.cand??={t,peak:0,pos:[],z:[],drop:0};
     s.cand.peak=Math.max(s.cand.peak,speed[f]);s.cand.drop=Math.max(s.cand.drop,drop[f]);
-    if(speed[f]<Math.max(.35,s.cand.peak*.3)){s.cand.pos.push(P[TIPS[f]]);}   // 止まってからの位置だけで鍵を決める
+    if(speed[f]<Math.max(.35,s.cand.peak*.3)){s.cand.pos.push(P[TIPS[f]]);if(z)s.cand.z.push(z[f]);}   // 止まってからの位置だけで鍵を決める
     if(s.cand.pos.length&&t-s.cand.t>(s.cand.pos.length>1?25:60))hits.push({s,f});
   });
   if(hits.length&&t-S.lock>(chord?0:150)){
@@ -123,6 +128,7 @@ function press(lm,hand,t,seen){
     const pick=hits.filter(x=>drop[x.f]>=best*(chord?.6:.999));
     for(const {s,f} of chord?pick:pick.slice(0,1)){
       const [u,w]=map(H,mid(s.cand.pos.map(p=>p[0])),mid(s.cand.pos.map(p=>p[1])));
+      if(desk?.tol&&s.cand.z.length&&mid(s.cand.z)>desk.tol)continue;   // 机から明らかに浮いている
       if(align)alignTap(u,t);
       else{
         const m=stick(s,u,w);
@@ -156,7 +162,7 @@ function nod(lm,t){
 // 表示は既定で鏡。上下・左右はボタンで切り替え
 let chord=false, flip=true, mirror=true, big=0;
 const show=([x,y])=>[mirror?c.width-x:x,flip?c.height-y:y];
-const flat=(u,w)=>big===2?[c.width*(.08+.105*u),c.height*(.62-.4*w)]:[u/8*c.width,c.height*(.85-.65*w)];
+const flat=(u,w)=>big===2?[c.width*(.08+.84*u/WHITE.length),c.height*(.62-.4*w)]:[u/WHITE.length*c.width,c.height*(.85-.65*w)];
 const tr=p=>big&&H?flat(...map(H,...p)):show(p);
 function line(list){g.beginPath();list.forEach((p,i)=>g[i?'lineTo':'moveTo'](...tr(p)));g.stroke();}
 function draw(res){
@@ -200,27 +206,130 @@ function auto(list,t){
   if(rest&&rest.tips.length!==now.length&&t-rest.seen<300)return;
   if(!rest||rest.tips.length!==now.length||now.some((q,i)=>Math.hypot(q[0]-rest.tips[i][0],q[1]-rest.tips[i][1])>palm*.2))
     {rest={t,seen:t,tips:now,log:[]};return;}
-  rest.seen=t;rest.log.push({palm,tips:P.map(h=>[8,12,16,20].map(i=>h[i])),wrist:P[0][0][1]});
+  rest.seen=t;rest.log.push({palm,lms:list,tips:P.map(h=>[8,12,16,20].map(i=>h[i])),wrist:P[0][0][1]});
   if(t-rest.t<1000)return;
   const L=rest.log, size=mid(L.map(q=>q.palm));
   const tips=L[0].tips.map((h,a)=>h.map((_,b)=>[0,1].map(k=>mid(L.map(q=>q.tips[a][b][k])))));
   const xs=tips.flat().map(q=>q[0]), ys=tips.flat().map(q=>q[1]), lo=Math.min(...xs), hi=Math.max(...xs);
   const base=Math.max(size*.38,(hi-lo)/7.2);   // 手のひらの幅から見積もった白鍵1本の幅
-  let best=null;
-  for(let k=1;k<=1.4;k+=.02)for(let o=0;o<1;o+=.04){
-    const w=base*k, first=Math.round((lo+hi)/2/w-4)*w+(o-.5)*w;
-    if(lo<first+w*.15||hi>first+w*7.85)continue;
-    let e=(k-1)*.15;
-    tips.forEach(h=>{const used=h.map(q=>(q[0]-first)/w);used.forEach(u=>e+=(u%1-.5)**2/used.length);
-      const ks=used.map(Math.floor);e+=(4-new Set(ks).size)*.12;});
-    if(!best||e<best.e)best={e,first,w};
-  }
-  best??={first:(lo+hi)/2-base*4,w:base};
+  if(placeOnDesk(L)){rest=null;provisional=false;return;}
+  desk=null;setKeys(false);                      // 3Dにできない時は、これまでの2D配置
+  const best=fitKeys(tips,base,1.4);
   // 普通に置いた指先は白鍵の手前側に。黒鍵は指を奥へ伸ばした時だけ届く
   const dir=Math.sign(mid(ys)-mid(L.map(q=>q.wrist)))||-1, len=size*1.9, reach=dir<0?Math.min(...ys):Math.max(...ys);
   const y0=reach-dir*len*.24, y1=y0+dir*len, x0=best.first, x1=x0+best.w*8;
   pts=[[x0,y0],[x1,y0],[x1,y1],[x0,y1]].map(show);
   fit();rest=null;provisional=false;
+}
+// ===== 机の3次元推定 =====
+// 傾きセンサーで机(水平面)の向き、手の実寸で机までの距離を求める。単位はmm、座標はカメラ基準(右・下・前)
+let up=null, desk=null, slide=null, tilt=null;
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2], unit=a=>{const l=Math.hypot(...a);return a.map(x=>x/l);};
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+let fk=.78;                                      // 画角。最初は一般的な値、合わせで求め直す
+const focal=()=>c.width*fk;
+const ray=(x,y)=>[(x-c.width/2)/focal(),(y-c.height/2)/focal(),1];
+const proj=p=>[p[0]/p[2]*focal()+c.width/2,p[1]/p[2]*focal()+c.height/2];
+function onTilt(e){
+  if(e.beta===null||e.gamma===null)return;
+  const R=Math.PI/180,b=e.beta*R,k=e.gamma*R,a=(screen.orientation?.angle??window.orientation??0)*R;
+  const U=[-Math.cos(b)*Math.sin(k),Math.sin(b),Math.cos(b)*Math.cos(k)];   // 真上の向き(本体基準)
+  const right=U[0]*Math.cos(a)-U[1]*Math.sin(a), top=U[0]*Math.sin(a)+U[1]*Math.cos(a);
+  const q=[-right,-top,U[2]];
+  up=up?unit(up.map((x,i)=>x+(q[i]-x)*.15)):q;
+}
+// 手の立体形状(実寸)を、画像の21点に合う距離へ置く
+function handCam(lm){
+  if(!lm.world)return null;
+  const M=[[0,0,0,0],[0,0,0,0],[0,0,0,0]], W=lm.world.map(p=>[p.x*1000,p.y*1000,p.z*1000]);
+  lm.forEach((p,i)=>{const q=ray(p.x*c.width,p.y*c.height);
+    for(let k=0;k<2;k++){const e=[0,0,-q[k]];e[k]=1;const v=q[k]*W[i][2]-W[i][k];
+      for(let a=0;a<3;a++){for(let b=0;b<3;b++)M[a][b]+=e[a]*e[b];M[a][3]+=e[a]*v;}}});
+  for(let j=0;j<3;j++)for(let n=0;n<3;n++)if(n!==j){const f=M[n][j]/M[j][j];for(let k=j;k<4;k++)M[n][k]-=f*M[j][k];}
+  const T=M.map((m,j)=>m[3]/m[j]);
+  return T[2]>40?W.map(p=>p.map((v,i)=>v+T[i])):null;
+}
+const sideOf=lm=>lm[0].x<.5?0:1;
+const heights=lm=>{const p=desk&&handCam(lm);return p&&TIPS.map((i,f)=>dot(desk.n,p[i])+desk.d-(desk.zero[sideOf(lm)*5+f]??0));};
+// 画面の点 → 机の面の上のmm座標
+function onDesk(D,x,y){const q=ray(x,y),k=dot(D.n,q);if(k>-.02)return null;const p=q.map(v=>v*-D.d/k);return[dot(p,D.ux),dot(p,D.uy)];}
+const deskPoint=(D,x,y)=>[0,1,2].map(i=>D.ux[i]*x+D.uy[i]*y-D.n[i]*D.d);
+// 指先の1点で「机へ向かう向き」が画像のどちらになるか
+function downAt(p){
+  const q=desk&&onDesk(desk,...p);if(!q)return[0,1];
+  const a=deskPoint(desk,...q),b=proj(a.map((v,i)=>v+desk.n[i]*15)),o=proj(a),l=Math.hypot(o[0]-b[0],o[1]-b[1]);
+  return l>2?[(o[0]-b[0])/l,(o[1]-b[1])/l]:[0,1];
+}
+// センサーが使えない時: 机の上を滑らせた指先に平面を当てはめる
+function fitPlane(P){
+  let use=P,a;
+  for(let r_=0;r_<4;r_++){
+    if(use.length<60)return null;
+    const M=[[0,0,0,0],[0,0,0,0],[0,0,0,0]];
+    for(const p of use){const q=[p[0],p[2]/3,100];for(let j=0;j<3;j++){for(let k=0;k<3;k++)M[j][k]+=q[j]*q[k];M[j][3]+=q[j]*p[1];}}
+    for(let j=0;j<3;j++)for(let n=0;n<3;n++)if(n!==j){const f=M[n][j]/M[j][j];for(let k=j;k<4;k++)M[n][k]-=f*M[j][k];}
+    a=M.map((m,j)=>m[3]/m[j]);
+    const e=p=>Math.abs(a[0]*p[0]+a[1]*p[2]/3+a[2]*100-p[1]), lim=2.5*mid(use.map(e))+1;
+    use=use.filter(p=>e(p)<lim);
+  }
+  return unit([a[0],-1,a[1]/3]);
+}
+// 机の上を滑らせた手すべてから、画角と机までの距離をまとめて求める
+// (正しい画角なら、手前でも奥でも指先の高さがそろう)
+function solveDesk(log,n0){
+  const tipsAt=k=>{fk=k;return log.flatMap(lm=>{const p=handCam(lm);return p?[8,12,16,20].map(i=>p[i]):[];});};
+  let best=null;
+  // 手の動きだけから出した面と、センサーの面が大きく食い違う時はセンサーを使わない
+  if(n0){const m=fitPlane(tipsAt(.78));if(m&&dot(m,n0)<.9)n0=null;}
+  if(n0)for(let k=.6;k<=1.05;k+=.025){
+    const h=tipsAt(k).map(p=>-dot(n0,p));if(h.length<200)break;
+    const d=mid(h), e=mid(h.map(x=>Math.abs(x-d)))/d+Math.abs(k-.78)*.02;
+    if(!best||e<best.e)best={n:n0,d,k,e,sensor:true};
+  }
+  if(!best){
+    const P=tipsAt(.78), n=fitPlane(P);
+    if(n&&n[1]<-.25)best={n,d:mid(P.map(p=>-dot(n,p))),k:.78,sensor:false};
+  }
+  fk=best?.k??.78;
+  return best;
+}
+// 止まっている手から机の面を決め、実寸の鍵盤をその面に置く
+function placeOnDesk(log){
+  const n=slide?.n;if(!n)return false;
+  const hs=[];log.forEach(q=>q.lms.forEach(lm=>{const p=handCam(lm);if(p)TIPS.forEach((i,f)=>hs.push({k:sideOf(lm)*5+f,f,h:-dot(n,p[i])}));}));
+  const main=hs.filter(q=>q.f);if(main.length<40)return false;
+  const d=slide.d, here=mid(main.map(q=>q.h));if(d<40||d>700||Math.abs(here-d)>d*.35)return false;
+  const flatten=v=>unit(v.map((x,i)=>x-n[i]*dot(v,n)));
+  const uy=flatten([0,0,-1]), ux=flatten([-1,0,0]);          // uy: スマホ側(奥)へ、ux: 弾く人の右へ
+  const D={n,d,ux,uy:unit(uy.map((x,i)=>x-ux[i]*dot(uy,ux))),zero:{},tol:0};
+  const tips=log[0].lms.map((_,a)=>[8,12,16,20].map(i=>onDesk(D,mid(log.map(q=>q.lms[a][i].x))*c.width,mid(log.map(q=>q.lms[a][i].y))*c.height)));
+  if(tips.flat().some(q=>!q))return false;
+  tips.sort((a,b)=>a[0][0]-b[0][0]);
+  const xs=tips.flat().map(q=>q[0]), span=Math.max(...xs)-Math.min(...xs);
+  if(span>345)return false;
+  setKeys(span>175);
+  const {first,w}=fitKeys(tips,23.5,1), y0=Math.max(...tips.flat().map(q=>q[1]))-150*.24;
+  const quad=UV.map(([a,b])=>deskPoint(D,first+a*w,y0+b*150));
+  if(quad.some(p=>p[2]<20)){setKeys(false);return false;}
+  pts=quad.map(proj);
+  for(let k=0;k<10;k++){const v=hs.filter(q=>q.k===k).map(q=>d-q.h);D.zero[k]=v.length?mid(v):d-here;}
+  // 高さのぶれが大きい時は、高さを鳴らす条件に使わない
+  const noise=mid(hs.map(q=>Math.abs(d-q.h-D.zero[q.k])));
+  D.tol=noise<7?Math.max(14,noise*5):0;
+  desk=D;tilt=null;fit();return true;
+}
+// 指先が白鍵の真ん中に来る横位置を探す
+function fitKeys(tips,base,kmax){
+  const xs=tips.flat().map(q=>q[0]), lo=Math.min(...xs), hi=Math.max(...xs), N=WHITE.length;
+  let best=null;
+  for(let k=1;k<=kmax+.001;k+=.02)for(let o=0;o<1;o+=.04){
+    const w=base*k, first=(lo+hi)/2-N/2*w+(o-.5)*w;
+    if(lo<first+w*.15||hi>first+w*(N-.15))continue;
+    let e=(k-1)*.15;
+    tips.forEach(h=>{const at=h.map(q=>(q[0]-first)/w);at.forEach(u=>e+=(u%1-.5)**2/at.length);e+=(4-new Set(at.map(Math.floor)).size)*.12;});
+    if(!best||e<best.e)best={e,first,w};
+  }
+  return best??{first:(lo+hi)/2-base*N/2,w:base};
 }
 // 手を手首の近さで追い続け、ぶれだけをならす(速い動きはほぼそのまま通す)
 let tracks=[], nextId=0;
@@ -234,14 +343,14 @@ function track(list,t){
   for(const p of pairs)if(!got.has(p.i)&&!usedH.has(p.h)){got.set(p.i,p.h);usedH.add(p.h);}
   list.forEach((raw,i)=>{
     const h=got.get(i);
-    if(!h){out.push({id:nextId++,t,lm:raw.map(p=>({x:p.x,y:p.y})),v:raw.map(()=>0)});return;}
+    if(!h){out.push({id:nextId++,t,lm:Object.assign(raw.map(p=>({x:p.x,y:p.y})),{world:raw.world}),v:raw.map(()=>0)});return;}
     const dt=Math.max((t-h.t)/1000,.008);
     // 速度もならしてから効き具合を決める(ぶれを速い動きと取り違えない)
     const lm=raw.map((p,j)=>{const q=h.lm[j], ad=1/(1+1/(6.283*6*dt));
       h.v[j]+=ad*(Math.hypot(p.x-q.x,p.y-q.y)/dt-h.v[j]);
       const cut=2.5+45*Math.max(0,h.v[j]-.06), a=1/(1+1/(6.283*cut*dt));
       return{x:q.x+a*(p.x-q.x),y:q.y+a*(p.y-q.y)};});
-    out.push({id:h.id,t,lm,v:h.v});
+    lm.world=raw.world;out.push({id:h.id,t,lm,v:h.v});
   });
   tracks=[...out,...free.filter(h=>!usedH.has(h))];   // 一瞬見失っても0.2秒は同じ手として待つ
   return out;
@@ -379,7 +488,7 @@ function diagram(res){
     g.lineCap='butt';
   });
   g.font=`${W*.03}px system-ui`;g.textAlign='center';g.textBaseline='middle';
-  [[0,0],[8,0],[8,1],[0,1]].forEach((q,i)=>{const [x,y]=flat(...q);g.fillStyle='#234f42';g.beginPath();g.arc(x,y,W*.028,0,7);g.fill();g.fillStyle='#bfe8da';g.fillText(i+1,x,y);});
+  UV.forEach((q,i)=>{const [x,y]=flat(...q);g.fillStyle='#234f42';g.beginPath();g.arc(x,y,W*.028,0,7);g.fill();g.fillStyle='#bfe8da';g.fillText(i+1,x,y);});
   g.fillStyle='#c8c8c8';g.fillText('低い音',W*.14,h*.69);g.fillText('高い音',W*.86,h*.69);
 }
 // 音合わせ: 低いドと高いドを実際に叩いた位置へ、鍵盤の左右を合わせる
@@ -455,7 +564,7 @@ function alignTap(u,t){
   if(align.us.length<2)return;
   const [a,b]=align.us;align=null;
   if(b-a<3){note='2つのドが近すぎます。もう一度音合わせしてください';return;}
-  const k=real?1:7/(b-a), next=UV.map(([x,y])=>map(Hi,real?(a+b)/2+x-4:a+(x-.5)/k,y));
+  const k=real?1:(WHITE.length-1)/(b-a), next=UV.map(([x,y])=>map(Hi,real?(a+b)/2+x-4:a+(x-.5)/k,y));
   pts=next;fit();note='音合わせ完了';
 }
 // おまかせ合わせ: 紙を自動で見つけ、接触と感度の測定まで順に進める
@@ -466,7 +575,7 @@ function say(text){
   if(!window.speechSynthesis)return;
   speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(key);u.lang='ja-JP';speechSynthesis.speak(u);
 }
-function startWizard(){reset();note='';nodBase=null;wiz={step:'hands',t:performance.now(),hit:0,last:null};}
+function startWizard(){reset();note='';nodBase=null;slide=null;fk=.78;wiz={step:'slide',t:performance.now(),hit:0,last:null};}
 function findPaper(){
   const W=160,h=Math.round(c.height*W/c.width);
   if(small.height!==h)small.height=h;
@@ -509,6 +618,17 @@ function runGuide(lms,t){
     if(t-wiz.t>45000){a4=false;wiz.step='hands';wiz.t=t;}
     return'机にエー4の白い紙を横向きに置いてください';
   }
+  if(wiz.step==='slide'){
+    slide??={log:[],up:[],t:0,seen:0};
+    if(lms.length){slide.t||=t;slide.seen+=Math.min(100,t-(slide.last??t));lms.forEach(lm=>lm.world&&slide.log.push(lm));}
+    slide.last=t;if(up)slide.up.push(up);
+    if(slide.seen>20000||t-wiz.t>60000){
+      const n=slide.up.length>20?unit([0,1,2].map(i=>mid(slide.up.map(q=>q[i])))):null;
+      slide=solveDesk(slide.log,n&&n[1]<-.25?n:null);wiz.step='hands';wiz.t=t;
+      return slide?'机の面を覚えました':'机の面を測れませんでした';
+    }
+    return`指先を机につけたまま、手前から奥、左右へゆっくり滑らせてください（あと${Math.max(0,Math.ceil((20000-slide.seen)/1000))}秒）`;
+  }
   if(wiz.step==='hands'){
     if(H&&lms.length&&t-wiz.t>7000){
       if(real){floor=null;touch={t,v:[]};wiz.step='touch';}
@@ -533,9 +653,11 @@ function loop(now,meta){
   let shot=meta?.captureTime;if(!(shot>t-500&&shot<=t))shot=now>t-500&&now<=t?now:t;
   if(shot<=lastShot)shot=lastShot+1;
   if(lastShot)gap+=(Math.min(200,shot-lastShot)-gap)*.05;lastShot=shot;
+  res.landmarks.forEach((lm,i)=>lm.world=res.worldLandmarks?.[i]);
   const found=track(res.landmarks,shot), lms=found.map(h=>h.lm);
-  if(((!H&&!pts.length)||provisional)&&!busy&&!a4)auto(lms,t);
-  if(H&&drag<0&&frame%10===1)follow(lms);
+  if(((!H&&!pts.length)||provisional)&&!busy&&!a4&&wiz?.step!=='slide')auto(lms,t);
+  if(H&&!desk&&drag<0&&frame%10===1)follow(lms);
+  if(desk&&up&&slide?.sensor&&dot(desk.n,up)<.9962){tilt??=t;if(t-tilt>1500){cal=null;startWizard();}}else tilt=null;   // 5度以上傾いたら合わせ直す
   const cam=H&&real&&cameraPose();
   if(cam)lms.forEach((lm,n)=>{const w=res.worldLandmarks[n];if(!w)return;const P=hand3D(cam,lm,w);lm.p3=TIPS.map(i=>[P[i][0],P[i][2]]);});
   if(H&&drag<0)found.forEach(h=>press(h.lm,h.id,shot,seen));
@@ -544,16 +666,16 @@ function loop(now,meta){
   const wg=wiz&&runGuide(lms,t);if(wg)say(wg);
   const guide=wg||(touch&&touchStep(lms,t))||(cal&&calStep(t))||(align&&`人差し指で${align.us.length?'右端の高いド':'左端の低いド'}を叩いて`);
   draw({landmarks:lms});drawTape();draw3D(lms);
-  const name=m=>['ド','ド#','レ','レ#','ミ','ファ','ファ#','ソ','ソ#','ラ','ラ#','シ'][m%12]+(m>=72?'(高)':'');
+  const name=m=>['ド','ド#','レ','レ#','ミ','ファ','ファ#','ソ','ソ#','ラ','ラ#','シ'][m%12]+(m>=72?'(高)':m<60?'(低)':'');
   const under=H?lms.map((lm,n)=>`手${n+1}: `+TIPS.map((i,f)=>{const m=noteAt(...map(H,lm[i].x*c.width,lm[i].y*c.height));return'親人中薬小'[f]+(m===null?'−':name(m));}).join(' ')):[];
   const playing=[];state.forEach(h=>h.fingers.forEach(f=>f.voice&&playing.push(name(f.voice.note))));
-  $('res').textContent=`鍵盤${H?'あり':'なし'}／手${lms.length}本／毎秒${Math.round(1000/gap)}枚／音 ${playing.join(' ')||'−'}${under.length?'／'+under.join('／'):''}`;
+  $('res').textContent=`${desk?`3D 机の角度${Math.round(Math.asin(Math.min(1,Math.abs(desk.n[2])))*57.3)}° カメラの高さ${(desk.d/10).toFixed(0)}cm${slide?.sensor?'':'(角度は推定)'}`:'2D'}／鍵盤${H?'あり':'なし'}／手${lms.length}本／毎秒${Math.round(1000/gap)}枚／音 ${playing.join(' ')||'−'}${under.length?'／'+under.join('／'):''}`;
   lat=lat*.9+(performance.now()-(meta?.captureTime??t))*.1;
   $('msg').textContent=guide?guide:H?`${note?note+'／':''}${provisional?'手を机に置いて1秒で面を合わせます／':''}丸をドラッグで調整／遅れ 約${lat|0}ms ${sustain?'／ペダル中':''}`:a4?`A4用紙を横向きに置き「${NAMES[pts.length]}」の角をタップ`:pts.length?`次は「${NAMES[pts.length]}」をタップ`:note||'手を机に置いて1秒止めると鍵盤が出ます（四隅タップでも可）';
   if(!guide&&H&&!$('bar').classList.contains('open'))$('msg').textContent=tape?note:gap>50?'映像が遅いです。手元を明るくしてください':sustain?'ペダル中':'弾けます';
   v.requestVideoFrameCallback(loop);
 }
-function reset(){state.forEach(s=>s.fingers.forEach(f=>release(f.voice)));state.clear();pts=[];H=Hi=null;tracks=[];rest=null;drag=-1;provisional=false;anchor=null;align=null;a4=false;real=false;tape=null;floor=touch=null;wiz=null;$('tape').textContent='メジャー';}
+function reset(){state.forEach(s=>s.fingers.forEach(f=>release(f.voice)));state.clear();pts=[];H=Hi=null;tracks=[];rest=null;drag=-1;provisional=false;anchor=null;align=null;a4=false;real=false;tape=null;floor=touch=null;wiz=null;desk=null;tilt=null;$('tape').textContent='メジャー';}
 $('cal').onclick=calibrate;
 $('set').onclick=()=>{const on=$('bar').classList.toggle('open');document.body.classList.toggle('dbg',on);$('set').textContent=on?'閉じる':'設定';};
 $('wz').onclick=()=>{if(!busy){cal=align=null;startWizard();}};
@@ -584,7 +706,7 @@ c.onpointerdown=e=>{
   if(tape&&H&&real){if(tape.length===2)tape=[];tape.push(q);return;}
   if(H){
     drag=pts.findIndex(p=>Math.hypot(p[0]-q[0],p[1]-q[1])<c.width*.07);
-    if(drag>=0){real=false;provisional=false;c.setPointerCapture(e.pointerId);state.forEach(x=>x.fingers.forEach(f=>release(f.voice)));state.clear();}
+    if(drag>=0){desk=null;real=false;provisional=false;c.setPointerCapture(e.pointerId);state.forEach(x=>x.fingers.forEach(f=>release(f.voice)));state.clear();}
     return;
   }
   pts.push(q);
@@ -594,10 +716,13 @@ c.onpointermove=e=>{if(drag>=0){pts[drag]=at(e);fit();}};
 c.onpointerup=c.onpointercancel=()=>{drag=-1;anchor=null;};
 
 $('go').onclick=async()=>{
+  // 傾きセンサーの許可は、ボタンを押した瞬間にしか求められない
+  const ask=globalThis.DeviceOrientationEvent?.requestPermission?.().catch(()=>{});
+  window.addEventListener?.('deviceorientation',onTilt);
   $('go').disabled=true;$('s').textContent='カメラと手の認識を準備しています…';
   try{
-    ac=new AudioContext({latencyHint:'interactive'});await ac.resume();say('準備しています');
-    [...WHITE,...Object.values(BLACK)].forEach(pluck);
+    ac=new AudioContext({latencyHint:'interactive'});await ac.resume();say('準備しています');await ask;
+    for(let m=48;m<=72;m++)pluck(m);
     v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480},frameRate:{ideal:60}}});
     await v.play();
     const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
