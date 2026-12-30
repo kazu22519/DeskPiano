@@ -147,7 +147,7 @@ for (const [name, e, f, n, d] of S) {
     .join('/');
   sum += a;
   console.log(
-    `${a.toFixed(0).padStart(4)}点  正解${av('ok')}% 違う鍵${av('wrong')}% 鳴らない${av('miss')}% 余分${av('extra')}%  空中25/45/80mmで鳴る${air}%  ${name}${R.some((q) => !q) ? ' (合わせ失敗あり)' : ''}`,
+    `${a.toFixed(0).padStart(4)}点  正解${av('ok')}% 違う鍵${av('wrong')}% 鳴らない${av('miss')}% 余分${av('extra')}% 遅れ${Math.round(R.reduce((x, q) => x + (q?.delayMs ?? 0), 0) / R.length)}ms  空中25/45/80mmで鳴る${air}%  ${name}${R.some((q) => !q) ? ' (合わせ失敗あり)' : ''}`,
   );
 }
 console.log(`平均 ${(sum / S.length).toFixed(1)}点`);
