@@ -1845,7 +1845,7 @@ function stepExam(lms, t) {
     .filter(([, b]) => b[0] < b[1])
     .map(([k, b]) => `${k}${b[0]}/${b[1]}`)
     .join(' ');
-  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${weak ? '　苦手：' + weak : ''}　版27 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${weak ? '　苦手：' + weak : ''}　版28 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
   exam = null;
   speak(score + '点です');
 }
@@ -2049,15 +2049,18 @@ function describeTracker() {
   const { mode, delegate, timings, fallbackReason, problem } = handTracker;
   const measured = timings ? ` GPU${timings.GPU | 0}/CPU${timings.CPU | 0}ms` : '';
   const reason = problem || fallbackReason;
-  return `${mode === 'worker' ? '別処理' : '画面側'} ${delegate}${measured}${reason ? ` ${reason}` : ''}`;
+  return `${mode === 'worker' ? '別処理' : '画面側'}${isLight ? '・軽い' : ''} ${delegate}${measured}${reason ? ` ${reason}` : ''}`;
 }
 let averageDetectMs = 0;
 let slowFrameCount = 0;
 let measuredFrameCount = 0;
 let slowFrameRate = 0;
 let lastFaceAt = 0;
+let faceSince = null;
 // 別のアプリから戻った時、止められた音と映像を動かし直す
 document.addEventListener?.('visibilitychange', () => {
+  saveStage();
+  lastFrameAt = performance.now();
   if (document.visibilityState !== 'visible' || !video.srcObject) return;
   resumeAudio();
   video.play().catch(() => {});
@@ -2153,6 +2156,11 @@ function handleHands(res, shot, ms) {
       runSafely('顔', () => {
         const f = faceLandmarker?.detectForVideo(video, t + 0.1).faceLandmarks[0];
         if (f) detectNod(f, t);
+        // 軽い動作では、顔の向きが分かったら片づける。ペダルはボタンで踏む
+        if (isLight && (isFaceChecked || t - (faceSince ??= t) > 30000)) {
+          faceLandmarker?.close?.();
+          faceLandmarker = null;
+        }
       }));
   runSafely('体', () => detectBody(t));
   const wg = wizard ? stepWizard(lms, t) : exam ? stepExam(lms, t) : 0;
@@ -2181,7 +2189,7 @@ function handleHands(res, shot, ms) {
   const playing = [];
   handStates.forEach((h) => h.fingers.forEach((f) => f.voice && playing.push(name(f.voice.note))));
   byId('res').textContent =
-    `版27${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
+    `版28${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
       lms
         .map((lm) =>
           (fingertipHeights(lm) ?? [])
@@ -2209,7 +2217,7 @@ function handleHands(res, shot, ms) {
             ? 'ペダル中'
             : upVector && upVector[2] > 0.45
               ? `スマホが${Math.round(Math.asin(upVector[2]) * 57.3)}°上向きで、指が映りません（25°以下で弾けます）`
-              : fallbackReason || (isTapMeasured ? '弾けます（版27）' : TAP_FAILED_NOTE);
+              : fallbackReason || (isTapMeasured ? '弾けます（版28）' : TAP_FAILED_NOTE);
 }
 // 途中で問題が起きても映像と案内を止めない
 let lastError = '';
@@ -2229,7 +2237,29 @@ function runSafely(name, f) {
     if (name === '体' && errorCounts[name] > 5) poseLandmarker = null;
   }
 }
+// 映像が届かなくなったら動かし直し、だめなら知らせる(黙って止まったままにしない)
+let lastFrameAt = 0;
+function checkFrozen() {
+  const silent = performance.now() - lastFrameAt;
+  if (document.hidden || silent < 3000) return;
+  video.play()?.catch?.(() => {});
+  if (silent > 6000)
+    byId('msg').textContent = `映像が止まりました（${stage}）。ページを読み直してください`;
+}
+const WIZARD_STAGES = {
+  aim: 'カメラ',
+  slide: '机の面',
+  hands: '手の位置',
+  cal: '指のぶれ・叩き方',
+};
+function currentStage() {
+  if (wizard) return `合わせ（${WIZARD_STAGES[wizard.step] ?? wizard.step}）`;
+  if (calibration) return `合わせ（${calibration.step === 2 ? '叩き方' : '指のぶれ'}）`;
+  return exam ? '採点中' : '演奏中';
+}
 function handleVideoFrame(now, meta) {
+  lastFrameAt = performance.now();
+  markStage(currentStage());
   try {
     processFrame(now, meta);
   } catch (e) {
@@ -2375,6 +2405,50 @@ try {
 } catch {
   setView(0);
 }
+// iPhoneのSafariは、メモリを使いすぎたページを強制的に閉じる。AIを載せる数を減らして防ぐ
+const isPhone = /iPhone|iPad|iPod/.test(globalThis.navigator?.userAgent ?? '');
+let isLight = isPhone;
+try {
+  const saved = localStorage.getItem('light');
+  if (saved !== null) isLight = saved === '1';
+} catch {}
+// 落ちるとその場では何も残せないので、進んだ段階を先に書いておき、次に開いた時に表示する
+let stage = '';
+function markStage(name) {
+  if (stage === name) return;
+  stage = name;
+  saveStage();
+}
+function saveStage() {
+  try {
+    if (stage && !document.hidden) localStorage.setItem('stage', stage);
+    else localStorage.removeItem('stage');
+  } catch {}
+}
+window.addEventListener?.('pagehide', () => {
+  stage = '';
+  saveStage();
+});
+let crashedStage = null;
+try {
+  crashedStage = localStorage.getItem('stage');
+  localStorage.removeItem('stage');
+  if (crashedStage) {
+    isLight = true;
+    localStorage.setItem('light', '1');
+    localStorage.removeItem('worker');
+    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版28）`;
+  }
+} catch {}
+byId('lit').textContent = `動作：${isLight ? '軽い' : 'ふつう'}`;
+byId('lit').onclick = () => {
+  try {
+    localStorage.setItem('light', isLight ? '0' : '1');
+    stage = '';
+    saveStage();
+    globalThis.location.reload();
+  } catch {}
+};
 // 別スレッドは毎秒の枚数が増えるが、結果が届くまでは少し遅くなる。実機で比べて選べるようにする
 let isWorkerWanted = false;
 try {
@@ -2384,6 +2458,8 @@ byId('wkr').textContent = `認識：${isWorkerWanted ? '別スレッド' : '標�
 byId('wkr').onclick = () => {
   try {
     localStorage.setItem('worker', isWorkerWanted ? '0' : '1');
+    stage = '';
+    saveStage();
     globalThis.location.reload();
   } catch {}
 };
@@ -2509,6 +2585,7 @@ byId('go').onclick = async () => {
   byId('go').disabled = true;
   byId('s').textContent = 'カメラと手の認識を準備しています…';
   try {
+    markStage('カメラの準備');
     speak('準備しています'); // 音声案内も、押した直後に1度話さないと使えない
     await startAudio();
     await ask;
@@ -2517,7 +2594,7 @@ byId('go').onclick = async () => {
         facingMode: 'user',
         width: { ideal: 640 },
         height: { ideal: 480 },
-        frameRate: { ideal: 60 },
+        frameRate: { ideal: isLight ? 30 : 60 },
       },
     });
     try {
@@ -2526,6 +2603,7 @@ byId('go').onclick = async () => {
       if (z?.min) await tr_.applyConstraints({ advanced: [{ zoom: z.min }] });
     } catch {} // 一番広く映す
     await video.play();
+    markStage('手のAIの読み込み');
     const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
     const V = await import(base + '/vision_bundle.mjs');
     const files = await V.FilesetResolver.forVisionTasks(base + '/wasm');
@@ -2545,6 +2623,7 @@ byId('go').onclick = async () => {
     };
     handTracker = await createHandTracker({
       isWorkerAllowed: isWorkerWanted,
+      isRaceWanted: !isLight,
       createLandmarker: (delegate, numHands) =>
         V.HandLandmarker.createFromOptions(files, {
           ...model(handModel, delegate),
@@ -2557,19 +2636,25 @@ byId('go').onclick = async () => {
       options: handOptions,
     });
     handTracker.onResult = (res, shot, ms) => runSafely('手', () => handleHands(res, shot, ms));
+    markStage('顔のAIの読み込み');
     faceLandmarker = await V.FaceLandmarker.createFromOptions(
       files,
       model('face_landmarker/face_landmarker'),
     );
-    // 体の認識は後から読み込む。失敗してもピアノは使える
-    V.PoseLandmarker?.createFromOptions(files, model('pose_landmarker/pose_landmarker_lite'))
-      .then((p) => (poseLandmarker = p))
-      .catch(() => {});
+    // 体の認識は後から読み込む。失敗してもピアノは使える。軽い動作では載せない
+    if (!isLight)
+      V.PoseLandmarker?.createFromOptions(files, model('pose_landmarker/pose_landmarker_lite'))
+        .then((p) => (poseLandmarker = p))
+        .catch(() => {});
     byId('start').remove();
     byId('bar').hidden = false;
     startWizard();
+    lastFrameAt = performance.now();
+    setInterval(checkFrozen, 1000).unref?.();
     video.requestVideoFrameCallback(handleVideoFrame);
   } catch (e) {
+    stage = '';
+    saveStage();
     byId('s').textContent =
       '始められませんでした。httpsで開き、カメラを許可して、通信を確認してから再読み込みしてください。（' +
       e.message +

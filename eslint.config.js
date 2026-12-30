@@ -14,6 +14,7 @@ const browserGlobals = Object.fromEntries(
     'matchMedia',
     'navigator',
     'performance',
+    'setInterval',
     'setTimeout',
     'speechSynthesis',
     'window',

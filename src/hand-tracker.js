@@ -201,6 +201,7 @@ function createMainBackend({ createLandmarker, video, getDelegate, getHandCount,
 // - createLandmarker(delegate, numHands): HandLandmarkerを作る関数。画面側で動かす時だけ呼ぶ
 // - options: HandLandmarkerの設定(numHands、しきい値)。Worker側だけで使う
 // - isWorkerAllowed: false なら最初から画面側で動かす。実機での比較用
+// - isRaceWanted: false なら速さ比べをしない。比べる間は手のAIを2つ載せるので、メモリの少ない機種では切る
 export async function createHandTracker({
   createLandmarker,
   video,
@@ -208,6 +209,7 @@ export async function createHandTracker({
   modelUrl,
   options = {},
   isWorkerAllowed = true,
+  isRaceWanted = true,
 }) {
   let backend = null;
   let delegate = 'GPU';
@@ -322,7 +324,10 @@ export async function createHandTracker({
       next.close();
       return;
     }
-    race = delegate === 'GPU' ? { skip: 3, times: { GPU: [], CPU: [] }, isLoaded: false } : null;
+    race =
+      isRaceWanted && delegate === 'GPU'
+        ? { skip: 3, times: { GPU: [], CPU: [] }, isLoaded: false }
+        : null;
     backend = next;
   }
 
