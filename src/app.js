@@ -17,6 +17,7 @@ import {
 } from './geometry.js';
 import { createHandTracker } from './hand-tracker.js';
 import { createFlightLog } from './flight-log.js';
+import { createDebugPanel } from './debug-panel.js';
 
 const byId = (id) => document.getElementById(id);
 const canvas = byId('c');
@@ -1927,7 +1928,7 @@ function stepExam(lms, t) {
   E.ghost = E.log.length;
   const n = E.list.length;
   const score = Math.round((100 * E.right) / (n + E.extra + E.ghost));
-  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版31 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版32 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
   exam = null;
   speak(score + '点です');
 }
@@ -2243,7 +2244,7 @@ function handleHands(res, shot, ms) {
         if (f) detectNod(f, t);
         // 軽い動作では、顔の向きが分かったら片づける。ペダルはボタンで踏む
         if (isLight && (isFaceChecked || t - (faceSince ??= t) > 30000)) {
-          faceLandmarker?.close?.();
+          flight.track('顔のAIの片づけ', () => faceLandmarker?.close?.());
           faceLandmarker = null;
         }
       }));
@@ -2274,7 +2275,7 @@ function handleHands(res, shot, ms) {
   const playing = [];
   handStates.forEach((h) => h.fingers.forEach((f) => f.voice && playing.push(name(f.voice.note))));
   byId('res').textContent =
-    `版31${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
+    `版32${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
       lms
         .map((lm) =>
           (fingertipHeights(lm) ?? [])
@@ -2302,7 +2303,7 @@ function handleHands(res, shot, ms) {
             ? 'ペダル中'
             : upVector && upVector[2] > 0.45
               ? `スマホが${Math.round(Math.asin(upVector[2]) * 57.3)}°上向きで、指が映りません（25°以下で弾けます）`
-              : fallbackReason || (isTapMeasured ? '弾けます（版31）' : TAP_FAILED_NOTE);
+              : fallbackReason || (isTapMeasured ? '弾けます（版32）' : TAP_FAILED_NOTE);
 }
 // 途中で問題が起きても映像と案内を止めない
 let lastError = '';
@@ -2345,6 +2346,7 @@ function watchedCanvas() {
   return surface;
 }
 async function openCamera() {
+  if (cameraStream) flight.note('カメラを開き直す');
   cameraStream?.getTracks().forEach((track) => track.stop());
   cameraStream = await navigator.mediaDevices.getUserMedia({
     video: {
@@ -2429,7 +2431,7 @@ function summarizePicture() {
   }
 }
 let totalFrames = 0;
-const flight = createFlightLog('版31');
+const flight = createFlightLog('版32');
 const readFlightState = () => {
   const track = cameraStream?.getVideoTracks?.()[0];
   return {
@@ -2442,6 +2444,29 @@ const readFlightState = () => {
     picture: summarizePicture(),
   };
 };
+const CAMERA_WORDS = { live: '動作中', muted: '一時停止', ended: '終了' };
+let shownPicture = '';
+let shownPictureAt = 0;
+function describeForDebug() {
+  const state = readFlightState();
+  const now = performance.now();
+  if (state.picture !== shownPicture) {
+    shownPicture = state.picture;
+    shownPictureAt = now;
+  }
+  const ago = (from) => (from ? `${((now - from) / 1000).toFixed(1)}秒前` : 'まだ');
+  return [
+    `版32 段階：${stage || '開始前'} ${isLight ? '軽い' : 'ふつう'}`,
+    `映像の知らせ：最後 ${ago(lastFrameAt)} 計${totalFrames}枚 毎秒${Math.round(1000 / averageFrameMs)}枚`,
+    `絵の変化：最後 ${ago(shownPictureAt)}`,
+    `カメラ：${cameraStream ? CAMERA_WORDS[state.camera] : 'まだ'} 再生${video.paused ? '停止' : '中'} 時刻${(state.time ?? 0).toFixed(1)} ${video.videoWidth}x${video.videoHeight}`,
+    `認識：${state.detect}ms 描画：${state.draw}ms ${handTracker ? describeTracker() : 'AIはまだ'}`,
+    `手：${latestHands.length}本 GPU：${isEngineLost ? '喪失' : '正常'} 復帰：${recoveries.length}回`,
+    ...(lastError ? [`最後のエラー：${lastError}`] : []),
+  ];
+}
+const debugPanel = createDebugPanel({ flight, lines: describeForDebug });
+byId('dbgOpen').onclick = byId('dbgStart').onclick = () => debugPanel.toggle();
 function handleVideoFrame(now, meta) {
   totalFrames++;
   lastFrameAt = performance.now();
@@ -2606,6 +2631,7 @@ let stage = '';
 function markStage(name) {
   if (stage === name) return;
   stage = name;
+  if (name) flight?.note(`段階：${name}`);
   saveStage();
 }
 function saveStage() {
@@ -2631,12 +2657,12 @@ try {
     isLight = true;
     localStorage.setItem('light', '1');
     localStorage.removeItem('worker');
-    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版31）`;
+    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版32）`;
   }
 } catch {}
 if (flight.previousVerdict)
   byId('s').textContent =
-    `前回止まった原因の判定：${flight.previousVerdict}。軽い動作で始めます（版31）`;
+    `前回止まった原因の判定：${flight.previousVerdict}。軽い動作で始めます（版32）`;
 byId('lit').textContent = `動作：${isLight ? '軽い' : 'ふつう'}`;
 byId('lit').onclick = () => {
   try {
@@ -2783,6 +2809,7 @@ byId('go').onclick = async () => {
   byId('s').textContent = 'カメラと手の認識を準備しています…';
   try {
     markStage('カメラの準備');
+    flight.start(readFlightState);
     speak('準備しています'); // 音声案内も、押した直後に1度話さないと使えない
     await startAudio();
     await ask;
@@ -2812,6 +2839,7 @@ byId('go').onclick = async () => {
       handTracker = await createHandTracker({
         isWorkerAllowed: isWorkerWanted,
         isRaceWanted: !isLight,
+        track: flight.track,
         createLandmarker: (delegate, numHands) =>
           V.HandLandmarker.createFromOptions(files, {
             ...model(handModel, delegate),
@@ -2828,9 +2856,11 @@ byId('go').onclick = async () => {
     };
     await restartHandTracker();
     markStage('顔のAIの読み込み');
-    faceLandmarker = await V.FaceLandmarker.createFromOptions(
-      files,
-      model('face_landmarker/face_landmarker', isLight ? 'CPU' : 'GPU'), // GPUの負担を減らす
+    faceLandmarker = await flight.track('顔のAIの読み込み', () =>
+      V.FaceLandmarker.createFromOptions(
+        files,
+        model('face_landmarker/face_landmarker', isLight ? 'CPU' : 'GPU'), // GPUの負担を減らす
+      ),
     );
     // 体の認識は後から読み込む。失敗してもピアノは使える。軽い動作では載せない
     if (!isLight)
@@ -2843,7 +2873,6 @@ byId('go').onclick = async () => {
     lastFrameAt = performance.now();
     setInterval(checkFrozen, 1000).unref?.();
     startFrameLoop();
-    flight.start(readFlightState);
   } catch (e) {
     stage = '';
     saveStage();

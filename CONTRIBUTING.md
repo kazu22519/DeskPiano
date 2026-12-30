@@ -22,6 +22,7 @@
 | `src/hand-tracker.js`      | 手の認識を動かす。標準と別スレッドの切り替え |
 | `src/hand-worker.js`       | 別スレッド側の手の認識                       |
 | `src/flight-log.js`        | 止まった原因の記録と判定                     |
+| `src/debug-panel.js`       | デバッグ表示とログのコピー                   |
 | `diag.html`、`src/diag.js` | 止まる原因を実機で確かめる診断ページ         |
 | `src/app.js`               | カメラ、認識、判定、画面                     |
 | `tools/bundle.mjs`         | 全部を1つのHTMLにまとめる                    |

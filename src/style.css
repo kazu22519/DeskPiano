@@ -113,3 +113,34 @@ body:not(.dbg) #res {
   opacity: 0.01;
   pointer-events: none;
 }
+
+#dbg {
+  position: fixed;
+  left: max(6px, env(safe-area-inset-left));
+  top: 96px;
+  width: min(42vw, 400px);
+  max-height: calc(100vh - 104px);
+  overflow: auto;
+  padding: 6px 8px;
+  background: rgba(0, 0, 0, 0.72);
+  z-index: 5;
+}
+#dbg[hidden] {
+  display: none;
+}
+#dbgText {
+  margin: 0 0 6px;
+  font:
+    11px/1.45 ui-monospace,
+    Menlo,
+    monospace;
+  color: #d7f5df;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+#dbg button,
+#dbgStart {
+  font-size: 13px;
+  padding: 4px 10px;
+}

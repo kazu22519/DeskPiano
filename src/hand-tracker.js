@@ -156,11 +156,20 @@ function createWorkerBackend({
 }
 
 // 認識を画面と同じ流れで動かす。submit() の中で結果まで出る
-function createMainBackend({ createLandmarker, video, getDelegate, getHandCount, onDetect }) {
+function createMainBackend({
+  createLandmarker,
+  video,
+  getDelegate,
+  getHandCount,
+  onDetect,
+  track,
+}) {
   const landmarkers = new Map();
   let isClosed = false;
   const applyHandCount = (landmarker, numHands) =>
-    landmarker.setOptions?.({ numHands })?.catch?.(() => {});
+    Promise.resolve(
+      track(`手の本数を${numHands}に変更`, () => landmarker.setOptions?.({ numHands })),
+    ).catch(() => {});
   return {
     mode: 'main',
     close() {
@@ -170,7 +179,9 @@ function createMainBackend({ createLandmarker, video, getDelegate, getHandCount,
     },
     async load(delegate) {
       const createdHandCount = getHandCount();
-      const landmarker = await createLandmarker(delegate, createdHandCount);
+      const landmarker = await track(`手のAI(${delegate})の読み込み`, () =>
+        createLandmarker(delegate, createdHandCount),
+      );
       if (isClosed) {
         landmarker.close?.();
         return;
@@ -180,7 +191,7 @@ function createMainBackend({ createLandmarker, video, getDelegate, getHandCount,
       landmarkers.set(delegate, landmarker);
     },
     unload(delegate) {
-      landmarkers.get(delegate)?.close?.();
+      track(`手のAI(${delegate})の片づけ`, () => landmarkers.get(delegate)?.close?.());
       landmarkers.delete(delegate);
     },
     setNumHands(count) {
@@ -201,6 +212,7 @@ function createMainBackend({ createLandmarker, video, getDelegate, getHandCount,
 // - createLandmarker(delegate, numHands): HandLandmarkerを作る関数。画面側で動かす時だけ呼ぶ
 // - options: HandLandmarkerの設定(numHands、しきい値)。Worker側だけで使う
 // - isWorkerAllowed: false なら最初から画面側で動かす。実機での比較用
+// - track(name, action): 固まるおそれのある操作を記録しながら実行する関数
 // - isRaceWanted: false なら速さ比べをしない。比べる間は手のAIを2つ載せるので、メモリの少ない機種では切る
 export async function createHandTracker({
   createLandmarker,
@@ -210,6 +222,7 @@ export async function createHandTracker({
   options = {},
   isWorkerAllowed = true,
   isRaceWanted = true,
+  track = (name, action) => action(),
 }) {
   let backend = null;
   let delegate = 'GPU';
@@ -262,6 +275,7 @@ export async function createHandTracker({
   }
 
   const shared = {
+    track,
     video,
     getDelegate: () => delegate,
     getHandCount: () => handCount,

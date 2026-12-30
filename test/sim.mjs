@@ -55,8 +55,8 @@ const stub = {
   performance: { now: () => now },
   matchMedia: () => ({ matches: false }),
   window: {
-    addEventListener: (k, f) => {
-      stub.tiltf = f;
+    addEventListener(name, f) {
+      if (name === 'deviceorientation') stub.tiltf = f;
     },
   },
   screen: { orientation: { angle: +(process.env.ANG ?? 90) } },

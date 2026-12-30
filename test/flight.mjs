@@ -29,4 +29,13 @@ assert.equal(judge({}, [{ at: 9, text: 'エラー x' }]), 'C2');
 assert.equal(judge({}, [], false), 'D1');
 assert.equal(judge({ hidden: true }, [], false), null);
 assert.equal(judge({ gap: 60000, wasHidden: true }), null);
-console.log('記録の判定 12件すべて合格');
+assert.equal(judge({}, [{ at: 9, text: '開始：顔のAIの片づけ' }], false), 'C4');
+assert.equal(
+  judge({}, [
+    { at: 9, text: '開始：顔のAIの片づけ' },
+    { at: 9, text: '完了：顔のAIの片づけ 5ms' },
+  ]),
+  null,
+);
+assert.equal(judge({ frames: 0, seen: false }), null);
+console.log('記録の判定 15件すべて合格');

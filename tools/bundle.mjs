@@ -4,7 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MODULES = ['geometry.js', 'audio.js', 'hand-tracker.js', 'flight-log.js', 'app.js'];
+const MODULES = [
+  'geometry.js',
+  'audio.js',
+  'hand-tracker.js',
+  'flight-log.js',
+  'debug-panel.js',
+  'app.js',
+];
 
 const read = (root, name) => fs.readFileSync(path.join(root, 'src', name), 'utf8');
 

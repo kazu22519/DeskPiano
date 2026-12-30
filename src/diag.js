@@ -252,6 +252,11 @@ async function run() {
 
 byId('run').onclick = () =>
   run().catch((e) => (byId('state').textContent = `始められませんでした：${e.message}`));
+byId('copy').onclick = () =>
+  navigator.clipboard.writeText(byId('list').innerText).then(
+    () => (byId('copy').textContent = 'コピーしました'),
+    () => (byId('copy').textContent = 'コピーできません'),
+  );
 byId('reset').onclick = () => {
   results = [];
   save();
