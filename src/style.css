@@ -88,6 +88,9 @@ body:not(.dbg) #res {
   display: none;
 }
 #mark {
+  white-space: pre-line;
+  max-height: 88vh;
+  overflow: auto;
   position: fixed;
   left: 8px;
   right: 8px;

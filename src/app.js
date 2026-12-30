@@ -16,6 +16,7 @@ import {
   unit,
 } from './geometry.js';
 import { createHandTracker } from './hand-tracker.js';
+import { createFlightLog } from './flight-log.js';
 
 const byId = (id) => document.getElementById(id);
 const canvas = byId('c');
@@ -1926,7 +1927,7 @@ function stepExam(lms, t) {
   E.ghost = E.log.length;
   const n = E.list.length;
   const score = Math.round((100 * E.right) / (n + E.extra + E.ghost));
-  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版30 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版31 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
   exam = null;
   speak(score + '点です');
 }
@@ -2133,6 +2134,7 @@ function describeTracker() {
   return `${mode === 'worker' ? '別処理' : '画面側'}${isLight ? '・軽い' : ''}${recoveries.length ? `・復帰${recoveries.length}回 ${recoveries.at(-1)}` : ''} ${delegate}${measured}${reason ? ` ${reason}` : ''}`;
 }
 let averageDetectMs = 0;
+let averageDrawMs = 0;
 let slowFrameCount = 0;
 let measuredFrameCount = 0;
 let slowFrameRate = 0;
@@ -2173,11 +2175,13 @@ function processFrame(now, meta) {
   if (!(shot > t - 500 && shot <= t)) shot = now > t - 500 && now <= t ? now : t;
   handTracker.isRaceAllowed = wizard?.step === 'slide';
   handTracker.submit(shot); // 画面側で動く時は、この中で handleHands まで進む
+  const drawStartedAt = performance.now();
   runSafely('表示', () => {
     drawScene({ landmarks: latestHands });
     drawBody(latestHands, t);
     drawScanView(latestHands, t);
   });
+  averageDrawMs += (performance.now() - drawStartedAt - averageDrawMs) * 0.05;
 }
 // 認識の結果が届いた時に進める処理。同じ結果を2度数えないよう、案内や採点もここに置く
 function handleHands(res, shot, ms) {
@@ -2270,7 +2274,7 @@ function handleHands(res, shot, ms) {
   const playing = [];
   handStates.forEach((h) => h.fingers.forEach((f) => f.voice && playing.push(name(f.voice.note))));
   byId('res').textContent =
-    `版30${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
+    `版31${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
       lms
         .map((lm) =>
           (fingertipHeights(lm) ?? [])
@@ -2298,7 +2302,7 @@ function handleHands(res, shot, ms) {
             ? 'ペダル中'
             : upVector && upVector[2] > 0.45
               ? `スマホが${Math.round(Math.asin(upVector[2]) * 57.3)}°上向きで、指が映りません（25°以下で弾けます）`
-              : fallbackReason || (isTapMeasured ? '弾けます（版30）' : TAP_FAILED_NOTE);
+              : fallbackReason || (isTapMeasured ? '弾けます（版31）' : TAP_FAILED_NOTE);
 }
 // 途中で問題が起きても映像と案内を止めない
 let lastError = '';
@@ -2310,6 +2314,7 @@ function runSafely(name, f) {
   } catch (e) {
     console.error(name, e);
     lastError = name + ': ' + String(e?.message ?? e).slice(0, 60);
+    flight.note('エラー ' + lastError);
     errorCounts[name] = (errorCounts[name] ?? 0) + 1;
     if (name === '顔' && errorCounts[name] > 5) {
       faceLandmarker = null;
@@ -2333,7 +2338,10 @@ let restartHandTracker = null; // 開始した後に入る
 // GPUの作業場所が取り上げられたら気づけるよう、こちらで作って渡す
 function watchedCanvas() {
   const surface = document.createElement('canvas');
-  surface.addEventListener?.('webglcontextlost', () => (isEngineLost = true));
+  surface.addEventListener?.('webglcontextlost', () => {
+    isEngineLost = true;
+    flight.note('GPUの作業場所が取り上げられた');
+  });
   return surface;
 }
 async function openCamera() {
@@ -2349,6 +2357,9 @@ async function openCamera() {
   video.srcObject = cameraStream;
   try {
     const track = cameraStream.getVideoTracks()[0];
+    track.addEventListener?.('mute', () => flight.note('カメラが一時停止された'));
+    track.addEventListener?.('unmute', () => flight.note('カメラが再開した'));
+    track.addEventListener?.('ended', () => flight.note('カメラが終了された'));
     const zoom = track.getCapabilities?.().zoom;
     if (zoom?.min) await track.applyConstraints({ advanced: [{ zoom: zoom.min }] });
   } catch {} // 一番広く映す
@@ -2377,6 +2388,8 @@ async function checkFrozen() {
   lastReopenAt = now;
   isReopening = true;
   const reason = isStalled ? cameraTrouble() : '手のAI停止';
+  if (isStalled) flight.markStopped();
+  flight.note(`動かし直した：${reason}`);
   recoveries.push(`${reason}@${stage}`);
   byId('msg').textContent = `止まったので動かし直しています（${reason}）`;
   try {
@@ -2403,7 +2416,34 @@ function currentStage() {
   if (calibration) return `合わせ（${calibration.step === 2 ? '叩き方' : '指のぶれ'}）`;
   return exam ? '採点中' : '演奏中';
 }
+// 絵の要約。本物のカメラはぶれが必ずあるので、2回続けて同じなら絵が止まっている
+const sampleCanvas = new OffscreenCanvas(16, 12);
+const sampleContext = sampleCanvas.getContext('2d', { willReadFrequently: true });
+function summarizePicture() {
+  if (!video.videoWidth) return null;
+  try {
+    sampleContext.drawImage(video, 0, 0, 16, 12);
+    return sampleContext.getImageData(0, 0, 16, 12).data.join();
+  } catch {
+    return null;
+  }
+}
+let totalFrames = 0;
+const flight = createFlightLog('版31');
+const readFlightState = () => {
+  const track = cameraStream?.getVideoTracks?.()[0];
+  return {
+    stage,
+    frames: totalFrames,
+    camera: track?.readyState === 'ended' ? 'ended' : track?.muted ? 'muted' : 'live',
+    time: video.currentTime,
+    detect: Math.round(averageDetectMs),
+    draw: Math.round(averageDrawMs),
+    picture: summarizePicture(),
+  };
+};
 function handleVideoFrame(now, meta) {
+  totalFrames++;
   lastFrameAt = performance.now();
   markStage(currentStage());
   if (!video.videoWidth) return;
@@ -2413,6 +2453,7 @@ function handleVideoFrame(now, meta) {
   } catch (e) {
     console.error(e);
     lastError = String(e?.message ?? e).slice(0, 80);
+    flight.note('エラー ' + lastError);
     byId('msg').textContent = '問題が起きました：' + lastError;
     frameCount++;
     if (++engineErrors > 10) isEngineLost = true;
@@ -2578,6 +2619,11 @@ window.addEventListener?.('pagehide', () => {
   saveStage();
 });
 let crashedStage = null;
+byId('log').onclick = () => {
+  examResult = flight.describe();
+  byId('mark').textContent = examResult;
+  byId('mark').hidden = false;
+};
 try {
   crashedStage = localStorage.getItem('stage');
   localStorage.removeItem('stage');
@@ -2585,9 +2631,12 @@ try {
     isLight = true;
     localStorage.setItem('light', '1');
     localStorage.removeItem('worker');
-    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版30）`;
+    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版31）`;
   }
 } catch {}
+if (flight.previousVerdict)
+  byId('s').textContent =
+    `前回止まった原因の判定：${flight.previousVerdict}。軽い動作で始めます（版31）`;
 byId('lit').textContent = `動作：${isLight ? '軽い' : 'ふつう'}`;
 byId('lit').onclick = () => {
   try {
@@ -2794,6 +2843,7 @@ byId('go').onclick = async () => {
     lastFrameAt = performance.now();
     setInterval(checkFrozen, 1000).unref?.();
     startFrameLoop();
+    flight.start(readFlightState);
   } catch (e) {
     stage = '';
     saveStage();
