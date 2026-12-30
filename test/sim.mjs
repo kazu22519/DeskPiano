@@ -4,7 +4,7 @@ const [,,file,fpsA='30',noiseA='1',seedA='1',dropA='0.02',verbose]=process.argv;
 const fps=+fpsA, noise=+noiseA; let seed=+seedA*7919;
 const rnd=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/2**32;};
 const gs=()=>Math.sqrt(-2*Math.log(rnd()+1e-9))*Math.cos(6.283*rnd());
-let now=1000, cb=null; const els={};
+let now=1000, cb=null; const els={},E_=process.env;
 const ctx=new Proxy({},{get:(t,k)=>k in t?t[k]:k==='getImageData'?(x,y,w,h)=>({data:new Uint8ClampedArray(w*h*4)}):()=>{},set:(t,k,v)=>(t[k]=v,true)});
 const el=id=>els[id]??={id,style:{},value:id==='sens'?'1.2':'20',classList:{toggle(){},contains(){return true}},getContext:()=>ctx,remove(){},width:0,height:0,play(){},
   getBoundingClientRect:()=>({left:0,top:0,width:640,height:480}),videoWidth:640,videoHeight:480,requestVideoFrameCallback(f){cb=f},setPointerCapture(){}};
@@ -17,9 +17,13 @@ const stub={document:{getElementById:el,body:{classList:{toggle(){}}}},performan
 let scene=()=>[];
 stub._V={FilesetResolver:{forVisionTasks:async()=>({})},HandLandmarker:{createFromOptions:async()=>({detectForVideo:()=>{const l=scene();return{landmarks:l,worldLandmarks:l.map(x=>x.w),handedness:l.map(()=>[{categoryName:'x'}])}}})},
  FaceLandmarker:{createFromOptions:async()=>({detectForVideo:()=>{if(process.env.FACEERR&&now>30000)throw new Error('face');const L=[];if(!process.env.NOFACE)for(let i=0;i<468;i++)L.push({x:.5,y:i===10?.2:i===152?.5:i===1?.36:.3});return{faceLandmarks:L.length?[L]:[]}}})}};
+if(E_.BODY)stub._V.PoseLandmarker={createFromOptions:async()=>({detectForVideo:()=>{
+  const ez=+(E_.EYEZ??475),by=-DIST-+(E_.BACK??250),J=Array.from({length:33},()=>[0,by,ez-900]),S={0:[0,by+25,ez-35],2:[-30,by,ez],5:[30,by,ez],7:[-70,by-90,ez-15],8:[70,by-90,ez-15],11:[-180,by-90,ez-230],12:[180,by-90,ez-230],13:[-230,by+40,ez-400],14:[230,by+40,ez-400]};
+  for(const k in S)J[k]=S[k];const C=J.map(p=>cam(...p)),sc=1+gs()*.05,L=C.map((p,i)=>{const q=pix(p);return{x:q[0]/640+gs()*.004,y:q[1]/480+gs()*.004,z:0,visibility:S[i]&&q[1]>0&&q[1]<480?.95:.05};});
+  return{landmarks:[L],worldLandmarks:[C.map(p=>({x:(p[0]-C[24][0])/1000*sc+gs()*.01,y:(p[1]-C[24][1])/1000*sc+gs()*.01,z:(p[2]-C[24][2])/1000*sc+gs()*.02}))]};}})};
 let src=fs.readFileSync(file,'utf8').match(/<script type="module">([\s\S]*)<\/script>/)[1];
 src=src.replace(/await import\(base[^)]*\)/,'_V').replace(/await import\(/g,'await _imp(').replace(/function play\(m,k\)\{/,'function play(m,k){__p(m);');
-src+=';return{get desk(){return typeof desk===`undefined`?null:desk},get fk(){return typeof fk===`undefined`?0:fk},get N(){return WHITE.length},get H(){return H},get Hi(){return Hi},homography,map,noteAt,ready:()=>!!H&&!wiz&&!cal,reset}';
+src+=';return{shown(x,f){if(typeof keyUnder===`undefined`)return undefined;let b=null,d=1e9;for(const h of tracks){const e=Math.abs(h.lm[0].x-x);if(e<d){d=e;b=h}}return b&&keyUnder(b.id,f,b.lm[[4,8,12,16,20][f]])},get up(){return typeof up===`undefined`?null:up},get desk(){return typeof desk===`undefined`?null:desk},get fk(){return typeof fk===`undefined`?0:fk},get N(){return WHITE.length},get H(){return H},get Hi(){return Hi},homography,map,noteAt,ready:()=>!!H&&!wiz&&!cal,reset}';
 const AF=Object.getPrototypeOf(async function(){}).constructor;
 var api;api=await new AF(...Object.keys(stub),'_imp','__p',src)(...Object.values(stub),null,m=>played.push({t:now,m}));
 // 手: 内カメラの生画像。手首が上、指先が下(カメラ寄り)。画面の左右は鏡
@@ -44,7 +48,7 @@ const pose={0:[1,0],1:[1,0]};
 function hand(h){
   const C=joints(h).map(p=>cam(...p)), m=[0,1,2].map(i=>C.reduce((a,p)=>a+p[i],0)/21);
   // 認識側の実寸形状: 手の大きさの個人差、傾きの誤差、関節ごとの誤差
-  const po=pose[h];po[0]+=(1+gs()*.02*HARD-po[0])*.2;po[1]+=(gs()*.08*HARD+(HARD>1?.12:0)-po[1])*.2;
+  const po=pose[h];po[0]+=(1+gs()*.02*HARD-po[0])*.2;po[1]+=(gs()*.08*HARD+(HARD>1?.12:0)+(+(E.LEAN??0))-po[1])*.2;
   const L=C.map(p=>{const q=pix(p);const out=q[1]>474||q[1]<6||q[0]<6||q[0]>634,k=noise+(out?14:0);return{x:(Math.min(655,Math.max(-15,q[0]))+gs()*k)/640,y:(Math.min(492,Math.max(-12,q[1]))+gs()*k)/480,z:0};});
   L.w=C.map(p=>{const pq=pix(p),ow=pq[1]>474||pq[1]<6||pq[0]<6||pq[0]>634?.007:0;const q=p.map((v,i)=>(v-m[i])*po[0]/SC/1000+gs()*ow);return{x:q[0]+gs()*.001*JN,y:q[1]*Math.cos(po[1])-q[2]*Math.sin(po[1])+gs()*.001*JN,z:q[1]*Math.sin(po[1])+q[2]*Math.cos(po[1])+gs()*.002*JN};});
   return L;
@@ -82,7 +86,8 @@ for(let i=0;i<N;i++){
   wob.forEach(w=>{w[0]=gs()*1.5;w[1]=gs()*1.5});
   const reach=E.BLACK?(E.NOFACE?45:-45):0;wob.forEach(w=>{w[1]+=reach});await wait(E.FAST?60:300);
   const tip=pix(cam(...joints(h)[4+4*f]));
-  const want=api.noteAt(...api.map(api.H,...tip)), n=played.length, t0=now;
+  // 使う人が見ている鍵(画面の表示)を正解にする
+  const want=api.shown(pix(cam(...joints(h)[0]))[0]/640,f)??api.noteAt(...api.map(api.H,...tip)), n=played.length, t0=now;
   if([61,63,66,68,70].includes(want))black++;
   await tap(h,f);
   const got=played.slice(n);
@@ -103,4 +108,4 @@ const nd=api.desk?Math.acos(Math.min(1,api.desk.n.reduce((q,v,i)=>q+v*upc[i],0))
 const yv=api.desk&&api.desk.ux;const tx=cam(Math.cos(YAW),Math.sin(YAW),0).map((v,i)=>v-cam(0,0,0)[i]);
 console.log(JSON.stringify({...mm,向き誤差:yv&&+(Math.acos(Math.min(1,yv.reduce((q,v,i)=>q+v*tx[i],0)))/D).toFixed(1),三次元:!!api.desk,角度誤差:nd&&+nd.toFixed(1),高さ誤差mm:api.desk&&Math.round(api.desk.d+7-HGT),画角:+api.fk.toFixed(3),鍵幅mm:+(120/(a1[0]-a0[0])).toFixed(1),奥行mm:+(80/(b1[1]-b0[1])).toFixed(0),横流れ鍵:+((b1[0]-b0[0])).toFixed(2),鍵数:api.N,tol:api.desk&&Math.round(api.desk.tol)}));
 if(E.DBG)console.log("離した",away,"しきい",els.sens.value,els.res?.textContent?.slice(0,200));
-console.log(JSON.stringify({ok:ok/N,miss:miss/N,wrong:wrong/N,extra:extra/N,air,blackAtRest:black/N,ghostPerMin:played.length-n,delayMs:Math.round(delay[delay.length>>1]),sens:els.sens.value}));
+console.log(JSON.stringify({ok:ok/N,miss:miss/N,wrong:wrong/N,推定上向き:api.up&&Math.round(Math.asin(api.up[2])*57.3),extra:extra/N,air,blackAtRest:black/N,ghostPerMin:played.length-n,delayMs:Math.round(delay[delay.length>>1]),sens:els.sens.value}));
