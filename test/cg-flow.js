@@ -62,6 +62,22 @@ export async function run({ noise = 5, tremor = 0.3, reps = 3, seed = 1 } = {}) 
   let time = 1000;
   let flowMs = 0;
   let flowFrames = 0;
+  // アプリ(trackHands)と同じ、ぶれのならし
+  const memory = [null, null];
+  const smooth = (points, h) => {
+    const m = memory[h];
+    if (!m) return (memory[h] = { p: points, v: points.map(() => 0) }).p;
+    const dt = FRAME_MS / 1000;
+    const size = (i, j) =>
+      Math.hypot((points[i][0] - m.p[j][0]) / W, (points[i][1] - m.p[j][1]) / H);
+    m.p = points.map((point, j) => {
+      const q = m.p[j];
+      m.v[j] += (size(j, j) / dt - m.v[j]) / (1 + 1 / (6.283 * 6 * dt));
+      const a = 1 / (1 + 1 / (6.283 * (2 + 35 * Math.max(0, m.v[j] - 0.06)) * dt));
+      return [q[0] + a * (point[0] - q[0]), q[1] + a * (point[1] - q[1])];
+    });
+    return m.p;
+  };
   const shoot = (tap) => {
     const jitter = () => gauss() * tremor;
     draw(
@@ -88,7 +104,7 @@ export async function run({ noise = 5, tremor = 0.3, reps = 3, seed = 1 } = {}) 
     const hands = [null, null];
     for (const lm of result.landmarks)
       hands[lm[0].x < 0.5 ? 0 : 1] = lm.map((p) => [p.x * W, p.y * H]);
-    return { gray, hands };
+    return { gray, hands, smoothed: hands.map((p, h) => (p ? smooth(p, h) : null)) };
   };
   // 1回分: 打鍵(なければ静止)の間、調べる指の下がり幅の最大を2つの方法で出す
   let frames = 0;
@@ -103,7 +119,7 @@ export async function run({ noise = 5, tremor = 0.3, reps = 3, seed = 1 } = {}) 
   };
   const trial = async (tap, watch) => {
     for (const { hand } of watch) if (!shoot(null).hands[hand]) reacquire(hand);
-    const series = watch.map(() => ({ lm: [], flow: [] }));
+    const series = watch.map(() => ({ lm: [], app: [], flow: [] }));
     let last = null;
     for (let i = 0; i < 20; i++) {
       const t = i * FRAME_MS - 220;
@@ -123,6 +139,15 @@ export async function run({ noise = 5, tremor = 0.3, reps = 3, seed = 1 } = {}) 
         );
         const palm = (p[5][1] + p[9][1] + p[13][1] + p[17][1]) / 4;
         series[k].lm.push((p[TIPS[finger]][1] - palm) / size);
+        // アプリと同じく、ならした点で、指先側の関節を重みつきでまとめる
+        const s = now.smoothed[hand];
+        const base = (s[5][1] + s[9][1] + s[13][1] + s[17][1]) / 4;
+        const gains = finger ? [1, 0.67, 0.37] : [1, 0.67];
+        const sum = gains.reduce(
+          (total, g, j) => total + (g * (s[TIPS[finger] - j][1] - base)) / size,
+          0,
+        );
+        series[k].app.push(sum / gains.reduce((total, g) => total + g * g, 0));
         if (!last) series[k].flow.push(0);
         else {
           const q = last.hands[hand];
@@ -142,7 +167,7 @@ export async function run({ noise = 5, tremor = 0.3, reps = 3, seed = 1 } = {}) 
     const drop = (list) =>
       Math.max(...list.map((v, i) => v - Math.min(...list.slice(Math.max(0, i - WINDOW), i + 1))));
     await new Promise((r) => setTimeout(r));
-    return series.map((s) => ({ lm: drop(s.lm), flow: drop(s.flow) }));
+    return series.map((s) => ({ lm: drop(s.lm), app: drop(s.app), flow: drop(s.flow) }));
   };
   // 止まった映像からはCGの手を見つけ始められないので、先に滑らせる
   let seen = 0;
@@ -173,7 +198,12 @@ export async function run({ noise = 5, tremor = 0.3, reps = 3, seed = 1 } = {}) 
     idle: idle.length,
     msPerFinger: flowMs / flowFrames,
   };
-  for (const method of ['lm', 'flow']) {
+  // flowapp: 両方の基準の7割を超え、かつ和が大きい時(組み合わせ)
+  const scale = (key) =>
+    [...idle.map((x) => x[key])].sort((a, b) => a - b)[Math.floor((idle.length - 1) * 0.95)];
+  const [a, b] = [scale('app'), scale('flow')];
+  for (const x of [...taps, ...idle]) x.both = x.app / a + x.flow / b;
+  for (const method of ['lm', 'app', 'flow', 'both']) {
     const sorted = idle.map((x) => x[method]).sort((a, b) => a - b);
     for (const rate of [0.01, 0.05]) {
       const threshold = sorted[Math.floor((sorted.length - 1) * (1 - rate))];
