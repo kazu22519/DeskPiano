@@ -41,18 +41,63 @@ button {
   color: #10151c;
 }
 #bar {
-  flex-wrap: wrap;
   position: fixed;
   left: env(safe-area-inset-left, 8px);
   right: 8px;
   top: 6px;
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
   text-shadow: 0 1px 3px #000;
+  pointer-events: none;
+}
+/* ボタンは右上に固定する。案内の文の長さが変わっても動かない */
+#top {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 #bar button {
-  padding: 6px 12px;
+  padding: 8px 14px;
+  text-shadow: none;
+}
+#bar button,
+#menu {
+  pointer-events: auto;
+}
+#msg {
+  margin-top: 6px;
+  min-height: 2.8em;
+  text-align: center;
+}
+#menu {
+  max-height: calc(100vh - 120px);
+  overflow: auto;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(16, 21, 28, 0.92);
+}
+#menu .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+#menu label {
+  min-width: 4em;
+}
+#menu input {
+  flex: 1;
+  min-width: 120px;
+}
+#menu output {
+  min-width: 3.2em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+#sensv {
+  font-size: 22px;
+}
+summary {
+  padding: 6px 0 10px;
 }
 #rot {
   display: none;
@@ -70,24 +115,16 @@ button {
   }
 }
 #res {
-  position: fixed;
-  left: 8px;
-  right: 8px;
-  bottom: calc(6px + env(safe-area-inset-bottom));
-  text-align: center;
-  text-shadow: 0 1px 3px #000;
-  pointer-events: none;
+  font-size: 12px;
 }
-#bar:not(.open) > :not(#msg):not(#set):not(#flip):not(#nxt):not(#view):not(#redo) {
+#bar:not(.open) #menu {
   display: none;
 }
 #bar #nxt[hidden] {
   display: none;
 }
-body:not(.dbg) #res {
-  display: none;
-}
 #mark {
+  z-index: 3;
   white-space: pre-line;
   max-height: 88vh;
   overflow: auto;
