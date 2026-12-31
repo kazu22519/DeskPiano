@@ -162,6 +162,30 @@ if (E_.BODY)
     }),
   };
 let src = "'use strict';\n" + bundleScript(file);
+// HERR: 認識が見積もる指先の高さの誤差(mm、標準偏差)。0.5秒ほど続いてから変わる。合わせの後だけ入れる
+const heightErrors = {};
+const spikes = {};
+globalThis.heightError = (k) => {
+  if (!api?.ready()) return 0;
+  // HBIAS: 合わせの後、左手だけ高さがまとまってずれる(mm)
+  if (process.env.HBIAS && k >= 5) return +process.env.HBIAS;
+  // HSPIKE: 叩いている間と着いた直後だけ、その指の高さが跳ねる(mm)
+  if (process.env.HSPIKE) {
+    const [h, f] = [k >= 5 ? 0 : 1, k % 5];
+    if (lift[h][f] > 4) spikes[k] = now;
+    return now - (spikes[k] ?? -1e9) < 160 ? +process.env.HSPIKE : 0;
+  }
+  if (!process.env.HERR) return 0;
+  const q = (heightErrors[k] ??= { v: 0, t: now });
+  const keep = Math.exp((q.t - now) / 500);
+  q.v = q.v * keep + gs() * Math.sqrt(1 - keep * keep) * +process.env.HERR;
+  q.t = now;
+  return q.v;
+};
+src = src.replace(
+  'dot(contactPlane.n, p[i]) +',
+  'globalThis.heightError(k) + dot(contactPlane.n, p[i]) +',
+);
 src = src
   .replace(/await import\(base[^)]*\)/, '_V')
   .replace(/await import\(/g, 'await _imp(')
@@ -510,6 +534,8 @@ function upd() {
   const a = e < 110 ? e / 110 : e < 150 ? 1 : e < 220 ? 1 - (e - 150) / 70 : 0;
   const rise = e < 110 ? 1 - e / 110 : e > 400 ? Math.min(1, (e - 400) / 110) : 0;
   lift[act.h][act.f] = act.A * a + hover * rise;
+  // WHOLE: 指だけでなく、手ごとこの高さ(mm)まで上げて叩く人
+  if (E.WHOLE && api.ready()) travel[act.h] = [0, +E.WHOLE * act.whole * a];
   // つられた指は少し先に動き終わる
   const e2 = e + (E.LAG ? -E.LAG * (1 + 0.5 * Math.sin(act.t)) : 25),
     b = e2 < 0 ? 0 : e2 < 110 ? e2 / 110 : e2 < 150 ? 1 : e2 < 220 ? 1 - (e2 - 150) / 70 : 0;
@@ -544,6 +570,7 @@ const tap = async (h, f) => {
     t: now,
     A: (REAL ? 15 + rnd() * 15 : 26 + rnd() * 14) * (api.ready() ? +(process.env.SOFT ?? 1) : 1),
     co: +(process.env.CO ?? 0.25) + 0.2 * rnd(),
+    whole: E.WHOLE ? 0.5 + rnd() : 0,
   };
   await wait(520 * (api?.ready() ? +(process.env.FAST ?? 1) : 1));
   act = null;
@@ -681,6 +708,25 @@ if (E.TECH) {
       travels.push([1, t + 60, t + 660, x, 0]);
       for (let k = 1; k <= 7; k++)
         wanted.push({ h: 1, f: 1, land: t + 60 + (k * 600) / 7, m: null });
+    },
+    // 弾き終えて両手を机から引く。指は丸まり、ばらばらに動く。引いてから戻し、1回ごとに1音だけ弾く
+    withdraw: (t) => {
+      for (const h of [0, 1]) {
+        const at = t - 1500 + rnd() * 150;
+        travels.push([h, at, at + 900, 0, 50 + rnd() * 60]);
+        for (let f = 1; f < 5; f++) {
+          const from = at + 200 + rnd() * 200;
+          strokes.push({
+            h,
+            f,
+            A: 25 + rnd() * 30,
+            pose: true,
+            from,
+            land: from + 400 + rnd() * 100,
+          });
+        }
+      }
+      stroke(t + 700, 1, 2);
     },
     // 手を持ち上げて隣へ置き直してから、1音だけ弾く。置いた時に鳴ったら余分
     rehop: (t, i) => {

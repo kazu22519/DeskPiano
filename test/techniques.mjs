@@ -44,6 +44,7 @@ const LIST = [
   ['グリッサンド(8鍵を0.6秒)', 'gliss', 2500],
   ['手首で弾く3音の和音', 'wrist3', 1000],
   ['手首で弾く5音(クラスター)', 'cluster', 1000],
+  ['両手を引いて戻してから1音', 'withdraw', 3500],
   ['手を置き直してから1音', 'rehop', 1400],
 ];
 const only = process.env.ONLY?.split(',').map(Number);
