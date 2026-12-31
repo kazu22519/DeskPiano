@@ -169,6 +169,21 @@ let last = '';
 let nextTap = 0;
 let count = 0;
 window.LOG = [];
+// 原因調べ用: アプリが受け取った手の認識結果と、CGが実際に叩いた指を残す
+window.FRAMES = [];
+window.TRUTH = [];
+const vision =
+  await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+const detect = vision.HandLandmarker.prototype.detectForVideo;
+vision.HandLandmarker.prototype.detectForVideo = function (...args) {
+  const result = detect.apply(this, args);
+  window.FRAMES.push({
+    t: performance.now(),
+    message: text(),
+    hands: result.landmarks.map((lm) => lm.map((p) => [p.x, p.y])),
+  });
+  return result;
+};
 // 画面に出ていないブラウザは映像と描画の呼び出しを間引くので、タイマーで代わりに呼ぶ
 let presented = 0;
 HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
@@ -199,6 +214,8 @@ setInterval(() => {
     tap = { hand: Math.floor(count / 5) % 2, finger: count % 5, t };
     count++;
   }
+  if (tap && tap.t > (window.TRUTH.at(-1)?.t ?? 0))
+    window.TRUTH.push({ t: tap.t, hand: tap.hand, finger: tap.finger, message });
   const isSliding = /滑らせ/.test(message);
   hands.forEach((h, i) => {
     const dx = isSliding ? 45 * Math.sin(t / 1700) : 0;
