@@ -551,6 +551,7 @@ const tap = async (h, f) => {
 let g = 0;
 const T0 = now;
 let last = '';
+let fidgets = 0;
 while (!api.ready() && now - T0 < 150000 && g++ < 9000) {
   if (/叩いて/.test(els.msg?.textContent ?? els.s?.textContent)) {
     await tap(g % 2, (1 + (g % 4)) | 0);
@@ -569,6 +570,9 @@ while (!api.ready() && now - T0 < 150000 && g++ < 9000) {
   } else if (/離して/.test(els.msg?.textContent) && away < 400 && !E.STUBBORN) {
     away += 4;
     await wait(33);
+  } else if (E.FIDGET && /動かさないで/.test(els.msg?.textContent) && fidgets < +E.FIDGET) {
+    // 「動かさないで」の間に、つい指を動かしてしまう人。FIDGET は回数
+    await tap(fidgets++ % 2, 1 + (fidgets % 4));
   } else {
     slideOff = [0, 0];
     await wait(200);
