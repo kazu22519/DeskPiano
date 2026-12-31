@@ -128,8 +128,14 @@ export async function run({ noise = 5, tremor = 0.3, reps = 3, seed = 1 } = {}) 
     await new Promise((r) => setTimeout(r));
     return series.map((s) => ({ lm: drop(s.lm), flow: drop(s.flow) }));
   };
+  // 止まった映像からはCGの手を見つけ始められないので、先に滑らせる
+  let seen = 0;
+  for (let i = 0; i < 300 && !(seen >= 10 && Math.abs(Math.sin(i / 30)) < 0.05); i++) {
+    slide(45 * Math.sin(i / 30));
+    seen = shoot(null).hands.length === 2 ? seen + 1 : 0;
+  }
   slide(0);
-  for (let i = 0; i < 20; i++) shoot(null);
+  if (!seen) throw new Error('手が2つ見つからない');
   const taps = [];
   const idle = [];
   for (const mm of [6, 9, 12, 16])
