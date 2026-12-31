@@ -242,6 +242,7 @@ export async function run({ noise = 5, tremor = 0.3, reps = 2, seed = 1 } = {}) 
           const still = await trial(null, [{ hand, finger }]);
           if (still) idle.push({ finger, ...still[0] });
           window.progress = `${mm}mm ${taps.length}`;
+          localStorage.setItem('cgdepth', JSON.stringify({ taps, idle })); // 途中で切れても残す
         }
   landmarker.close();
   // 静止中の誤りが同じ割合になる基準をそれぞれ決めて、拾える割合を比べる
