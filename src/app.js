@@ -1864,10 +1864,16 @@ function startCalibration() {
   contactProfile = null;
   calibration = newCalibration(0, 0);
 }
-// 打鍵とみなす深さ。止めた手の揺れより十分大きく、ただし普段の打鍵の半分は超えない(超えると弱い音が消える)
-function chooseThreshold(noise, peak) {
-  const safe = Math.min(noise * 1.7, Math.max(noise * 1.35, peak * 0.5));
-  return Math.max(peak * 0.36, safe);
+// 感度の標準値。手の3Dモデルの記録7条件で 0.5〜1.4 を比べて決めた(docs/RESEARCH.md)。
+// 合わせの叩き方から自動で決めると 0.4〜1.4 までぶれて、点数が安定しなかった
+const DEFAULT_SENSITIVITY = 0.75;
+// 自分で −/＋ を押して決めた値があれば、それを使う
+function preferredSensitivity() {
+  try {
+    return +(localStorage.getItem('sensUser') ?? DEFAULT_SENSITIVITY);
+  } catch {
+    return DEFAULT_SENSITIVITY;
+  }
 }
 let tapDepth = null; // 本人の普段の打鍵の深さ(手の大きさ比)
 let tapMeasure = '前回の値'; // 合わせで測った、静止時のぶれと打鍵の深さ(手の大きさ比)
@@ -1917,17 +1923,8 @@ function stepCalibration(t) {
   tapDepth = isTapMeasured ? peak : null;
   tapMeasure = `静止${calibration.noise.toFixed(2)} 打鍵${peak.toFixed(2)} ${calibration.taps.length}回`;
   flight.note('合わせの測定 ' + tapMeasure);
-  if (isTapMeasured) {
-    // しきい値は「静止時のぶれ」と「普段の打鍵」の間に置く
-    byId('sens').value = Math.min(
-      3,
-      Math.max(0.4, 0.09 / chooseThreshold(calibration.noise, peak)),
-    );
-    try {
-      localStorage.setItem('sens2', byId('sens').value);
-    } catch {}
-    statusNote = 'キャリブ完了';
-  } else statusNote = TAP_FAILED_NOTE;
+  byId('sens').value = preferredSensitivity();
+  statusNote = isTapMeasured ? 'キャリブ完了' : TAP_FAILED_NOTE;
   calibration = null;
 }
 // 上から見た図の画面: 指先の位置に合わせて絵の手を動かす
@@ -2417,7 +2414,7 @@ function stepExam(lms, t) {
   const sounds = E.right + E.wrongKey + E.otherFinger + E.extra + E.ghost;
   const percent = (a, b) => (b ? Math.round((100 * a) / b) : 0);
   const paper = `論文式 F値${percent(2 * E.right, sounds + n)}(適合率${percent(E.right, sounds)}・再現率${percent(E.right, n)})`;
-  examResult = `${score}点　${paper}　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})${E.dups ? '[' + E.dups.join(' ') + ']' : ''}　勝手に${E.ghost}${ghosts.length ? '(' + ghosts.join(' ') + ')' : ''}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版56 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${sensitivity().toFixed(2)}${fixedSens ? '固定' : ''}(${tapMeasure})　音${describeAudio()}${confidenceOverride ? `　確信度${confidenceOverride}` : ''}${isShallowMode ? '　浅い打鍵対応' : ''}`;
+  examResult = `${score}点　${paper}　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})${E.dups ? '[' + E.dups.join(' ') + ']' : ''}　勝手に${E.ghost}${ghosts.length ? '(' + ghosts.join(' ') + ')' : ''}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版57 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${sensitivity().toFixed(2)}${fixedSens ? '固定' : ''}(${tapMeasure})　音${describeAudio()}${confidenceOverride ? `　確信度${confidenceOverride}` : ''}${isShallowMode ? '　浅い打鍵対応' : ''}`;
   flight.note(`採点 ${examResult}`);
   exam = null;
   speak(score + '点です');
@@ -2769,7 +2766,7 @@ function handleHands(res, shot, ms) {
   const playing = [];
   handStates.forEach((h) => h.fingers.forEach((f) => f.voice && playing.push(name(f.voice.note))));
   byId('res').textContent =
-    `版56${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
+    `版57${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
       lms
         .map((lm) =>
           (fingertipHeights(lm) ?? [])
@@ -2797,7 +2794,7 @@ function handleHands(res, shot, ms) {
             ? 'ペダル中'
             : upVector && upVector[2] > 0.45
               ? `スマホが${Math.round(Math.asin(upVector[2]) * 57.3)}°上向きで、指が映りません（25°以下で弾けます）`
-              : fallbackReason || (isTapMeasured ? '弾けます（版56）' : TAP_FAILED_NOTE);
+              : fallbackReason || (isTapMeasured ? '弾けます（版57）' : TAP_FAILED_NOTE);
 }
 // つまみの横に今の値を出す
 function showSettingValues() {
@@ -2949,7 +2946,7 @@ function summarizePicture() {
   }
 }
 let totalFrames = 0;
-const flight = createFlightLog('版56');
+const flight = createFlightLog('版57');
 const readFlightState = () => {
   const track = cameraStream?.getVideoTracks?.()[0];
   return {
@@ -2975,7 +2972,7 @@ function describeForDebug() {
   }
   const ago = (from) => (from ? `${((now - from) / 1000).toFixed(1)}秒前` : 'まだ');
   return [
-    `版56 段階：${stage || '開始前'} ${isLight ? '軽い' : 'ふつう'}`,
+    `版57 段階：${stage || '開始前'} ${isLight ? '軽い' : 'ふつう'}`,
     `映像の知らせ：最後 ${ago(lastFrameAt)} 計${totalFrames}枚 毎秒${Math.round(1000 / averageFrameMs)}枚`,
     `絵の変化：最後 ${ago(shownPictureAt)}`,
     `カメラ：${cameraStream ? CAMERA_WORDS[state.camera] : 'まだ'} 再生${video.paused ? '停止' : '中'} 時刻${(state.time ?? 0).toFixed(1)} ${video.videoWidth}x${video.videoHeight}`,
@@ -3087,7 +3084,7 @@ byId('set').onclick = () => {
 };
 const saveSensitivity = () => {
   try {
-    localStorage.setItem('sens2', byId('sens').value);
+    localStorage.setItem('sensUser', byId('sens').value);
   } catch {}
   showSettingValues();
 };
@@ -3121,9 +3118,7 @@ byId('ali').onclick = () => {
   statusNote = '';
   octaveAlignment = { us: [], t: 0 };
 };
-try {
-  byId('sens').value = localStorage.getItem('sens2') ?? 1.2;
-} catch {}
+byId('sens').value = preferredSensitivity();
 byId('redo').onclick = () => {
   // 測った机の面はそのまま、今の手の位置に鍵盤だけ置き直す
   if (wizard) {
@@ -3205,12 +3200,12 @@ try {
     isLight = true;
     localStorage.setItem('light', '1');
     localStorage.removeItem('worker');
-    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版56）`;
+    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版57）`;
   }
 } catch {}
 if (flight.previousVerdict)
   byId('s').textContent =
-    `前回止まった原因の判定：${flight.previousVerdict}。軽い動作で始めます（版56）`;
+    `前回止まった原因の判定：${flight.previousVerdict}。軽い動作で始めます（版57）`;
 byId('lit').textContent = `動作：${isLight ? '軽い' : 'ふつう'}`;
 byId('lit').onclick = () => {
   try {
