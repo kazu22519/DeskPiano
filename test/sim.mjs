@@ -182,6 +182,16 @@ globalThis.heightError = (k) => {
   q.t = now;
   return q.v;
 };
+// PALM: 左手の掌の位置だけが、ときどき大きく飛ぶ(鍵の数)。0.8秒ごとに3割の確率で0.8秒続く
+globalThis.palmError = (side) => {
+  if (!process.env.PALM || !api?.ready() || side !== 1) return 0;
+  const n = Math.floor(now / 800);
+  return Math.abs(Math.sin(n * 12.9898) * 43758.5453) % 1 < 0.3 ? +process.env.PALM : 0;
+};
+src = src.replace(
+  'return (dot(at, deskPlane.ux) - key.first) / key.w;',
+  'return (dot(at, deskPlane.ux) - key.first) / key.w + globalThis.palmError(handSide(lm));',
+);
 src = src.replace(
   'dot(contactPlane.n, p[i]) +',
   'globalThis.heightError(k) + dot(contactPlane.n, p[i]) +',
