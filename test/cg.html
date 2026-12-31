@@ -232,13 +232,31 @@
     setTimeout(tick, 80);
   }
   // ?eval: 置き方を変えながら指を1本ずつ20mm上げ下げし、一番動いたと認識された指を数える(動画モード)
+  // ?eval=input: 高さは5cmのまま、認識に渡す絵と設定を変えて比べる。crop は映像の切り出し(0〜1)
+  const VARIANTS = [
+    { name: 'そのまま' },
+    { name: '確信度0.3', confidence: 0.3 },
+    { name: '下3分の2を切り出し', crop: [0, 1 / 3, 1, 2 / 3] },
+    { name: '手の帯を縦2倍', crop: [0, 0.4, 1, 0.5] },
+    { name: '中央を1.3倍に拡大', crop: [0.115, 0.3, 0.77, 0.7] },
+    { name: '明暗を強く', filter: 'contrast(1.4) brightness(1.1)' },
+  ];
+  const input = Object.assign(document.createElement('canvas'), { width: 640, height: 480 });
+  const paint = input.getContext('2d');
   async function evaluate() {
+    const isInput = query.get('eval') === 'input';
     await landmarker.setOptions({ runningMode: 'VIDEO' });
     let time = 0;
+    let variant = VARIANTS[0];
     const see = (lift) => {
       hands.forEach((h, i) => pose(h, lift?.hand === i ? lift : null));
       renderer.render(scene, camera);
-      return landmarker.detectForVideo(renderer.domElement, (time += 55)).landmarks;
+      const [x, y, w, h] = variant.crop ?? [0, 0, 1, 1];
+      paint.filter = variant.filter ?? 'none';
+      paint.drawImage(renderer.domElement, x * 640, y * 480, w * 640, h * 480, 0, 0, 640, 480);
+      const found = landmarker.detectForVideo(input, (time += 55)).landmarks;
+      // 切り出した絵の座標を、元の映像の座標に戻す
+      return found.map((list) => list.map((p) => ({ x: x + p.x * w, y: y + p.y * h })));
     };
     // 左側の手と右側の手に分け、指先の高さを手の大きさ比にする
     const read = (list, hand) => {
@@ -251,40 +269,56 @@
     };
     const rows = [];
     const started = performance.now();
-    for (const h of [50, 80])
-      for (const t of [0, 3, 6, 9, 12]) {
-        const row = { height: h, tilt: t, tries: 0, lost: 0, right: 0, fingers: [0, 0, 0, 0, 0] };
-        for (const d of [385, 400, 415]) {
-          camera.position.copy(V([0, h, -d]));
-          camera.lookAt(V([0, h + Math.tan((t * Math.PI) / 180) * 500, 500 - d]));
-          for (let hand = 0; hand < 2; hand++)
-            for (let finger = 0; finger < 5; finger++) {
-              let up;
-              let down;
-              for (const mm of [0, 0, 10, 20, 20]) up = see({ hand, finger, mm });
-              for (const mm of [10, 0, 0]) down = see({ hand, finger, mm });
-              const [a, b] = [read(up, hand), read(down, hand)];
-              row.tries++;
-              if (!a || !b) {
-                row.lost++;
-                continue;
+    for (variant of isInput ? VARIANTS : [VARIANTS[0]]) {
+      const c = variant.confidence ?? 0.5;
+      await landmarker.setOptions({
+        minHandDetectionConfidence: c,
+        minHandPresenceConfidence: c,
+        minTrackingConfidence: c,
+      });
+      for (const h of isInput ? [50] : [50, 80])
+        for (const t of isInput ? [6, 9, 12] : [0, 3, 6, 9, 12]) {
+          const row = {
+            name: variant.name,
+            height: h,
+            tilt: t,
+            tries: 0,
+            lost: 0,
+            right: 0,
+            fingers: [0, 0, 0, 0, 0],
+          };
+          for (const d of [385, 400, 415]) {
+            camera.position.copy(V([0, h, -d]));
+            camera.lookAt(V([0, h + Math.tan((t * Math.PI) / 180) * 500, 500 - d]));
+            for (let hand = 0; hand < 2; hand++)
+              for (let finger = 0; finger < 5; finger++) {
+                let up;
+                let down;
+                for (const mm of [0, 0, 10, 20, 20]) up = see({ hand, finger, mm });
+                for (const mm of [10, 0, 0]) down = see({ hand, finger, mm });
+                const [a, b] = [read(up, hand), read(down, hand)];
+                row.tries++;
+                if (!a || !b) {
+                  row.lost++;
+                  continue;
+                }
+                const moved = b.map((v, i) => v - a[i]);
+                if (moved.indexOf(Math.max(...moved)) === finger) {
+                  row.right++;
+                  row.fingers[finger]++;
+                }
               }
-              const moved = b.map((v, i) => v - a[i]);
-              if (moved.indexOf(Math.max(...moved)) === finger) {
-                row.right++;
-                row.fingers[finger]++;
-              }
-            }
-          msg.textContent = `評価中 高さ${h}mm 上向き${t}°`;
-          // 隠れたタブでは setTimeout が遅くなるので、MessageChannel で画面に順番を返す
-          await new Promise((done) => {
-            const channel = new MessageChannel();
-            channel.port1.onmessage = done;
-            channel.port2.postMessage(0);
-          });
+            msg.textContent = `評価中 高さ${h}mm 上向き${t}°`;
+            // 隠れたタブでは setTimeout が遅くなるので、MessageChannel で画面に順番を返す
+            await new Promise((done) => {
+              const channel = new MessageChannel();
+              channel.port1.onmessage = done;
+              channel.port2.postMessage(0);
+            });
+          }
+          rows.push(row);
         }
-        rows.push(row);
-      }
+    }
     window.RESULT = rows;
     window.SECONDS = Math.round((performance.now() - started) / 1000);
     msg.textContent = '評価が終わりました';
@@ -292,7 +326,7 @@
     table.textContent = rows
       .map(
         (r) =>
-          `高さ${r.height}mm 上向き${r.tilt}°  正解${r.right}/${r.tries}  見失い${r.lost}  指ごと(親〜小) ${r.fingers.join(' ')}`,
+          `${r.name} 高さ${r.height}mm 上向き${r.tilt}°  正解${r.right}/${r.tries}  見失い${r.lost}  指ごと(親〜小) ${r.fingers.join(' ')}`,
       )
       .join('\n');
     msg.after(table);
