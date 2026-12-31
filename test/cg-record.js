@@ -57,12 +57,11 @@ export async function record({ confidence = 0.3, reps = 9, seed = 1 } = {}) {
     return frames;
   };
   const rest = () => (slide(0), draw());
-  await span(1000, rest); // 認識が落ち着くまでの分は捨てる
   const data = { frameMs: FRAME_MS, config: { ...window.CG, confidence, seed } };
-  data.still = await span(20000, rest);
   data.slide = await span(21000, (t) => (slide(45 * Math.sin(t / 1700)), draw()));
+  // 静止は滑らせた後に録る(動きのない映像からは、CGの手を見つけ始められないため)
+  data.still = await span(20000, rest);
   data.taps = [];
-  slide(0);
   for (let n = 0; n < reps; n++)
     for (let hand = 0; hand < 2; hand++)
       for (let finger = 0; finger < 5; finger++) {
