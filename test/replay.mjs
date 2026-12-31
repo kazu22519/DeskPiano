@@ -3,12 +3,14 @@
 // 画面の指示に合わせて記録の切れ端を選ぶので、アプリの進み方が変わっても試せる。
 // PATCH='[["元の文","新しい文"]]' で、ソースを一時的に書き換えて比べられる。CONF=1 で内訳を出す
 import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { bundleScript } from '../tools/bundle.mjs';
 
 const FINGERS = ['親指', '人差し指', '中指', '薬指', '小指'];
 
 async function replay(path) {
-  const data = JSON.parse(readFileSync(path, 'utf8'));
+  const raw = readFileSync(path);
+  const data = JSON.parse(path.endsWith('.gz') ? gunzipSync(raw) : raw);
   let now = 1000;
   let frameCallback = null;
   let tilt = null;
