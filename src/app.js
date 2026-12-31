@@ -2,9 +2,12 @@ import {
   isSustainOn,
   playNote,
   releaseVoice,
+  describeAudio,
+  restartAudio,
   resumeAudio,
   startAudio,
   toggleSustain,
+  watchAudio,
 } from './audio.js';
 import {
   applyHomography,
@@ -254,7 +257,7 @@ function sweepKeys(S, low, above, P, t, hand) {
     S.sweep.next = k + way;
     if (m === undefined) continue;
     if (s.voice) releaseVoice(s.voice, wait);
-    exam?.log.push({ t, side: examSide(hand), f, m, u });
+    exam?.log.push({ t, side: examSide(hand), f, m, u, how: 'すべり' });
     s.voice = playNote(m, 0.4, wait);
     s.startedAt = t;
     wait += 0.03;
@@ -598,7 +601,7 @@ function detectStrikes(lm, hand, t, seen) {
         s.cand = null;
         if (m === null || (s.voice && t - s.startedAt < 200)) continue;
         if (s.voice) releaseVoice(s.voice);
-        exam?.log.push({ t, side: examSide(hand), f, m, u });
+        exam?.log.push({ t, side: examSide(hand), f, m, u, how: '手首' });
         s.startedAt = t;
         s.voice = playNote(m, Math.min(1, fall / 0.5));
         s.low = y[f];
@@ -709,7 +712,7 @@ function detectStrikes(lm, hand, t, seen) {
         const m = stickToKey(s.shown, u, w, 0.6);
         if (m === null) traceStrike(hand, f, 8, `鍵盤の外(横${u.toFixed(1)}前後${w.toFixed(1)})`);
         else {
-          exam?.log.push({ t, side: examSide(hand), f, m, u });
+          exam?.log.push({ t, side: examSide(hand), f, m, u, depth: drop[f] });
           // 新しい音が始まったら、同じ手の前の音を止める。ほぼ同時の音は和音なので残す
           S.fingers.forEach((o) => {
             if (!o.voice || t - o.startedAt < CHORD_WINDOW_MS) return;
@@ -1793,6 +1796,7 @@ function chooseThreshold(noise, peak) {
   const safe = Math.min(noise * 1.7, Math.max(noise * 1.35, peak * 0.5));
   return Math.max(peak * 0.36, safe);
 }
+let tapMeasure = '前回の値'; // 合わせで測った、静止時のぶれと打鍵の深さ(手の大きさ比)
 function stepCalibration(t) {
   const q = (a, r) => (a.length ? [...a].sort((x, y) => x - y)[(a.length * r) | 0] : 0);
   if (calibration.step === 0) {
@@ -1824,6 +1828,8 @@ function stepCalibration(t) {
   if (contactPlane) contactProfile = learnContact(calibration.z ?? {}, calibration.hover ?? {});
   const peak = enough ? median(calibration.taps) : 0;
   isTapMeasured = peak > calibration.noise * 1.6;
+  tapMeasure = `静止${calibration.noise.toFixed(2)} 打鍵${peak.toFixed(2)} ${calibration.taps.length}回`;
+  flight.note('合わせの測定 ' + tapMeasure);
   if (isTapMeasured) {
     // しきい値は「静止時のぶれ」と「普段の打鍵」の間に置く
     byId('sens').value = Math.min(
@@ -2283,9 +2289,14 @@ function stepExam(lms, t) {
   }
   if (t - E.t < 10000) return '最後に、手を置いたまま動かさないで';
   E.ghost = E.log.length;
+  // 勝手に鳴った音の、始まってからの秒数・指・深さ(手の大きさ比)か鳴り方
+  const ghosts = E.log.map(
+    (e) =>
+      `${((e.t - E.t) / 1000).toFixed(1)}秒${E.hands === 2 ? (e.side ? '左' : '右') : ''}${FINGER_NAMES[e.f][0]}${e.how ?? e.depth?.toFixed(2)}`,
+  );
   const n = E.list.length;
   const score = Math.round((100 * E.right) / (n + E.extra + E.ghost));
-  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版40 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}`;
+  examResult = `${score}点　正解${E.right}/${n}　違う鍵${E.wrongKey}　違う指${E.otherFinger}　鳴らない${E.miss}　余分${E.extra}(同じ指${E.kind[0]}・同じ手の別の指${E.kind[1]}・反対の手${E.kind[2]})　勝手に${E.ghost}${ghosts.length ? '(' + ghosts.join(' ') + ')' : ''}${E.notes ? '　外れ：' + E.notes.join(' ') : ''}　版41 ${deskPlane ? '3D' : '2D'} 接触確認${contactPlane ? contactTolerance().toFixed(0) + 'mm' : 'なし'} 上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission} 毎秒${Math.round(1000 / averageFrameMs)}枚 処理${averageDetectMs | 0}ms(${describeTracker()} 重いコマ${Math.round(slowFrameRate * 100)}%) 感度${(+byId('sens').value).toFixed(2)}(${tapMeasure})　音${describeAudio()}`;
   flight.note(`採点 ${examResult}`);
   exam = null;
   speak(score + '点です');
@@ -2507,7 +2518,9 @@ document.addEventListener?.('visibilitychange', () => {
   resumeAudio();
   video.play().catch(() => {});
 });
-document.addEventListener?.('pointerdown', () => resumeAudio());
+// 指で触った時は、離した時(pointerup)でないと「利用者の操作」と認められず、音を再開できない
+for (const type of ['pointerdown', 'pointerup', 'click'])
+  document.addEventListener?.(type, () => resumeAudio());
 let wasPortrait = false;
 let lastCaptureAt = 0;
 let averageFrameMs = 33;
@@ -2634,7 +2647,7 @@ function handleHands(res, shot, ms) {
   const playing = [];
   handStates.forEach((h) => h.fingers.forEach((f) => f.voice && playing.push(name(f.voice.note))));
   byId('res').textContent =
-    `版40${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
+    `版41${lastError ? ' 問題:' + lastError : ''}／上向き${upVector ? Math.round(Math.asin(upVector[2]) * 57.3) + '°(' + tiltSource + ')' : '不明'} センサー${sensorPermission}／接触${contactPlane ? `確認中(${contactTolerance().toFixed(0)}mmまで)` : '未確認'} 指の高さ ${
       lms
         .map((lm) =>
           (fingertipHeights(lm) ?? [])
@@ -2662,7 +2675,7 @@ function handleHands(res, shot, ms) {
             ? 'ペダル中'
             : upVector && upVector[2] > 0.45
               ? `スマホが${Math.round(Math.asin(upVector[2]) * 57.3)}°上向きで、指が映りません（25°以下で弾けます）`
-              : fallbackReason || (isTapMeasured ? '弾けます（版40）' : TAP_FAILED_NOTE);
+              : fallbackReason || (isTapMeasured ? '弾けます（版41）' : TAP_FAILED_NOTE);
 }
 // 途中で問題が起きても映像と案内を止めない
 let lastError = '';
@@ -2806,7 +2819,7 @@ function summarizePicture() {
   }
 }
 let totalFrames = 0;
-const flight = createFlightLog('版40');
+const flight = createFlightLog('版41');
 const readFlightState = () => {
   const track = cameraStream?.getVideoTracks?.()[0];
   return {
@@ -2832,11 +2845,12 @@ function describeForDebug() {
   }
   const ago = (from) => (from ? `${((now - from) / 1000).toFixed(1)}秒前` : 'まだ');
   return [
-    `版40 段階：${stage || '開始前'} ${isLight ? '軽い' : 'ふつう'}`,
+    `版41 段階：${stage || '開始前'} ${isLight ? '軽い' : 'ふつう'}`,
     `映像の知らせ：最後 ${ago(lastFrameAt)} 計${totalFrames}枚 毎秒${Math.round(1000 / averageFrameMs)}枚`,
     `絵の変化：最後 ${ago(shownPictureAt)}`,
     `カメラ：${cameraStream ? CAMERA_WORDS[state.camera] : 'まだ'} 再生${video.paused ? '停止' : '中'} 時刻${(state.time ?? 0).toFixed(1)} ${video.videoWidth}x${video.videoHeight}`,
     `認識：${state.detect}ms 描画：${state.draw}ms ${handTracker ? describeTracker() : 'AIはまだ'}`,
+    `音：${describeAudio()}`,
     `手：${latestHands.length}本 GPU：${isEngineLost ? '喪失' : '正常'} 復帰：${recoveries.length}回`,
     ...(lastError ? [`最後のエラー：${lastError}`] : []),
   ];
@@ -2882,6 +2896,13 @@ byId('exm').onclick = () => {
   if (byId('bar').classList.contains('open')) byId('set').onclick();
   startExam();
 };
+byId('snd').onclick = () => {
+  restartAudio();
+  [60, 64, 67].forEach((note, k) => releaseVoice(playNote(note, 1, k * 0.35), k * 0.35 + 0.8));
+  statusNote = 'ド・ミ・ソを鳴らしました。聞こえなければ音量ボタンを上げてください';
+  flight.note('音を確かめる ' + describeAudio());
+};
+watchAudio((state) => flight.note('音の出口 ' + state));
 byId('mark').onclick = () => {
   examResult = '';
 };
@@ -3040,12 +3061,12 @@ try {
     isLight = true;
     localStorage.setItem('light', '1');
     localStorage.removeItem('worker');
-    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版40）`;
+    byId('s').textContent = `前回は「${crashedStage}」で止まりました。軽い動作で始めます（版41）`;
   }
 } catch {}
 if (flight.previousVerdict)
   byId('s').textContent =
-    `前回止まった原因の判定：${flight.previousVerdict}。軽い動作で始めます（版40）`;
+    `前回止まった原因の判定：${flight.previousVerdict}。軽い動作で始めます（版41）`;
 byId('lit').textContent = `動作：${isLight ? '軽い' : 'ふつう'}`;
 byId('lit').onclick = () => {
   try {

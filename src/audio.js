@@ -23,14 +23,44 @@ function createPluckBuffer(note) {
 }
 
 function fadeOut(voice, delay = 0) {
-  voice.gainNode.gain.setTargetAtTime(0, audioContext.currentTime + delay, RELEASE_SECONDS);
+  voice.gainNode.gain.setTargetAtTime(0, voice.context.currentTime + delay, RELEASE_SECONDS);
 }
+
+let onStateChange = () => {};
+export const watchAudio = (callback) => (onStateChange = callback);
+function openContext() {
+  const context = new AudioContext({ latencyHint: 'interactive' });
+  context.onstatechange = () => context === audioContext && onStateChange(context.state);
+  audioContext = context;
+}
+
+// 音の出口を作り直す。iPhoneでは、ほかのアプリの音のあと「動作中」のまま無音になることがある
+// (WebKit 283419)。ボタンを押した直後に呼ぶ
+export function restartAudio() {
+  const old = audioContext;
+  if (!old) return;
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
+  openContext();
+  activeVoices.clear();
+  audioContext.resume().catch(() => {});
+  old.close().catch(() => {});
+}
+const STATE_NAMES = {
+  running: '動作中',
+  suspended: '止まっている',
+  interrupted: '中断',
+  closed: '終了',
+};
+export const describeAudio = () =>
+  audioContext
+    ? `${STATE_NAMES[audioContext.state] ?? audioContext.state} ${audioContext.currentTime.toFixed(1)}秒 出口${navigator.audioSession?.type ?? '指定なし'}`
+    : '準備前';
 
 // ボタンを押した直後に呼ぶ(ブラウザは利用者の操作なしに音を出せない)
 export async function startAudio() {
   // iPhoneの消音スイッチが入っていても鳴らす(対応している版だけ)
   if (navigator.audioSession) navigator.audioSession.type = 'playback';
-  audioContext = new AudioContext({ latencyHint: 'interactive' });
+  openContext();
   await audioContext.resume();
   for (let note = LOWEST_NOTE; note <= HIGHEST_NOTE; note++) {
     noteBuffers[note] = createPluckBuffer(note);
@@ -47,7 +77,7 @@ export function playNote(note, strength, delay = 0) {
   gainNode.gain.value = 0.3 + 0.7 * strength;
   source.start(audioContext.currentTime + delay);
 
-  const voice = { gainNode, held: true, note, strength, done: false };
+  const voice = { context: audioContext, gainNode, held: true, note, strength, done: false };
   activeVoices.add(voice);
   source.onended = () => {
     activeVoices.delete(voice);
