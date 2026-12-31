@@ -214,5 +214,65 @@
     msg.textContent = `上げている指: ${hand ? '左' : '右'}手の${NAMES[finger]}　認識した手: ${result.landmarks.length}`;
     setTimeout(tick, 80);
   }
-  tick();
+  // ?eval: 置き方を変えながら指を1本ずつ20mm上げ下げし、一番動いたと認識された指を数える(動画モード)
+  async function evaluate() {
+    await landmarker.setOptions({ runningMode: 'VIDEO' });
+    let time = 0;
+    const see = (lift) => {
+      hands.forEach((h, i) => pose(h, lift?.hand === i ? lift : null));
+      renderer.render(scene, camera);
+      return landmarker.detectForVideo(renderer.domElement, (time += 55)).landmarks;
+    };
+    // 左側の手と右側の手に分け、指先の高さを手の大きさ比にする
+    const read = (list, hand) => {
+      const points = list
+        .find((l) => (l[0].x < 0.5 ? 0 : 1) === hand)
+        ?.map((p) => [p.x * 640, p.y * 480]);
+      if (!points) return null;
+      const size = Math.hypot(points[9][0] - points[0][0], points[9][1] - points[0][1]);
+      return [4, 8, 12, 16, 20].map((i) => (points[i][1] - points[0][1]) / size);
+    };
+    const rows = [];
+    for (const h of [50, 80])
+      for (const t of [0, 3, 6, 9, 12]) {
+        const row = { height: h, tilt: t, tries: 0, lost: 0, right: 0, fingers: [0, 0, 0, 0, 0] };
+        for (const d of [385, 400, 415]) {
+          camera.position.copy(V([0, h, -d]));
+          camera.lookAt(V([0, h + Math.tan((t * Math.PI) / 180) * 500, 500 - d]));
+          for (let hand = 0; hand < 2; hand++)
+            for (let finger = 0; finger < 5; finger++) {
+              let up;
+              let down;
+              for (const mm of [0, 0, 0, 7, 14, 20, 20, 20]) up = see({ hand, finger, mm });
+              for (const mm of [13, 6, 0, 0, 0]) down = see({ hand, finger, mm });
+              const [a, b] = [read(up, hand), read(down, hand)];
+              row.tries++;
+              if (!a || !b) {
+                row.lost++;
+                continue;
+              }
+              const moved = b.map((v, i) => v - a[i]);
+              if (moved.indexOf(Math.max(...moved)) === finger) {
+                row.right++;
+                row.fingers[finger]++;
+              }
+            }
+          msg.textContent = `評価中 高さ${h}mm 上向き${t}°`;
+          await new Promise((done) => setTimeout(done));
+        }
+        rows.push(row);
+      }
+    window.RESULT = rows;
+    msg.textContent = '評価が終わりました';
+    const table = document.createElement('pre');
+    table.textContent = rows
+      .map(
+        (r) =>
+          `高さ${r.height}mm 上向き${r.tilt}°  正解${r.right}/${r.tries}  見失い${r.lost}  指ごと(親〜小) ${r.fingers.join(' ')}`,
+      )
+      .join('\n');
+    msg.after(table);
+  }
+  if (location.search.includes('eval')) evaluate();
+  else tick();
 </script>
