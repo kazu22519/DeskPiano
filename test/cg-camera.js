@@ -169,6 +169,16 @@ let last = '';
 let nextTap = 0;
 let count = 0;
 window.LOG = [];
+// 画面に出ていないブラウザは映像と描画の呼び出しを間引くので、タイマーで代わりに呼ぶ
+let presented = 0;
+HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+  return setTimeout(() => {
+    const now = performance.now();
+    const meta = { mediaTime: now / 1000, presentedFrames: ++presented, captureTime: now };
+    callback(now, { ...meta, presentationTime: now, expectedDisplayTime: now });
+  }, 50);
+};
+window.requestAnimationFrame = (callback) => setTimeout(() => callback(performance.now()), 50);
 const height = (t) => {
   const e = t - tap.t;
   if (e < 0 || e > 430) return 0;
