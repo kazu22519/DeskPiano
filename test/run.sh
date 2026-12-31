@@ -7,3 +7,4 @@ r HGT=37 TILT=5
 r FLICK=1 JIT=8
 r TAP=1
 r GONE=1
+node exam.mjs
