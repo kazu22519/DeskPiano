@@ -112,7 +112,8 @@ async function replay(path) {
       '__hit(trackedHands.find((h) => h.id === hand), f); exam?.log.push({',
     );
   const hits = [];
-  const hit = (hand, f) => hand && hits.push({ t: now, hand: hand.lm[0].x < 0.5 ? 0 : 1, f });
+  const hit = (hand, f, how) =>
+    hand && hits.push({ t: now, hand: hand.lm[0].x < 0.5 ? 0 : 1, f, how });
   const Async = Object.getPrototypeOf(async () => {}).constructor;
   await new Async(...Object.keys(stubs), '_vision', '__hit', source)(
     ...Object.values(stubs),
@@ -126,8 +127,26 @@ async function replay(path) {
   const beta = (Math.asin(-Math.cos(rad)) * 180) / Math.PI;
   const gamma = (Math.atan2(0, Math.sin(rad)) * 180) / Math.PI;
   const message = () => elements.msg?.textContent ?? '';
+  // 続きでない切れ端へ移る時は、10コマかけてなめらかにつなぐ(急に位置が飛ぶと、打鍵に見える)
+  const FADE = 10;
+  const order = (frame) => [...frame].sort((a, b) => a[0] - b[0]);
+  const continues = new Map();
+  const all = [data.slide, data.still, data.taps.flatMap((c) => c.frames)];
+  for (const list of all) list.forEach((frame, i) => continues.set(frame, list[i + 1]));
+  let last = null;
+  let seam = null;
+  let fade = FADE;
   const step = async (frame) => {
-    current = frame;
+    if (last && continues.get(last) !== frame) {
+      seam = current;
+      fade = 0;
+    }
+    last = frame;
+    current = order(frame);
+    if (fade < FADE && seam.length === current.length) {
+      const w = ++fade / FADE;
+      current = current.map((h, i) => h.map((v, j) => seam[i][j] * (1 - w) + v * w));
+    }
     now += data.frameMs * (0.9 + 0.2 * random());
     tilt?.({ beta, gamma });
     const f = frameCallback;
@@ -167,8 +186,8 @@ async function replay(path) {
   const byFinger = FINGERS.map(() => [0, 0]);
   for (const clip of data.taps.slice(20)) {
     const from = hits.length;
+    const start = now;
     for (const frame of clip.frames) await step(frame);
-    for (let i = 0; i < 6; i++) await step(next('still'));
     const heard = hits.slice(from);
     const good = heard.find((h) => h.hand === clip.hand && h.f === clip.finger);
     result.taps++;
@@ -180,6 +199,13 @@ async function replay(path) {
     else if (heard.some((h) => h.hand === clip.hand)) result.wrongFinger++;
     else result.otherHand++;
     result.extra += heard.length - (heard.length ? 1 : 0);
+    if (process.env.DUMP) {
+      const list = heard.map(
+        (h) =>
+          `${h.hand === clip.hand ? '' : '反対'}${h.f}${h === good ? '*' : ''}@${Math.round(h.t - start)}${h.how ?? ''}`,
+      );
+      console.log(`手${clip.hand}指${clip.finger} ${clip.mm}mm: ${list.join(' ')}`);
+    }
   }
   const quietFrom = hits.length;
   const quietStart = now;
