@@ -26,6 +26,15 @@
   const HANDS =
     'https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets@1.0.20/dist/profiles/generic-hand/';
   const CAMERA = { height: 50, tilt: 6, back: 400 }; // mm、度。指先まで映り、両手が認識される置き方
+  // ?person=0〜3: 手の大きさと肌の色が違う人。タブごとに1人ずつ開くと同時に回せる
+  const PEOPLE = [
+    { size: 1, color: 0xd99a78 },
+    { size: 0.88, color: 0xeeb99a },
+    { size: 1.1, color: 0xb07a56 },
+    { size: 1, color: 0x7d5238 },
+  ];
+  const query = new URLSearchParams(location.search);
+  const person = PEOPLE[+query.get('person') || 0];
   const msg = document.getElementById('msg');
   const V = (a) => new T.Vector3(a[0] / 1000, a[1] / 1000, -a[2] / 1000);
 
@@ -42,7 +51,7 @@
   sun.shadow.camera.right = sun.shadow.camera.top = 0.6;
   scene.add(sun);
   const material = (color, roughness = 0.8) => new T.MeshStandardMaterial({ color, roughness });
-  const skin = material(0xd99a78, 0.65);
+  const skin = material(person.color, 0.65);
   const shirt = material(0x3d5580, 0.9);
   const desk = new T.Mesh(new T.BoxGeometry(0.72, 0.028, 0.6), material(0xd8d2c4, 0.9));
   desk.position.set(0, -0.014, 0.07);
@@ -132,11 +141,13 @@
   function pose({ x, side, bones, rest }, lift) {
     const P = (p) => V([x + p[0] * side, p[1], p[2]]);
     const wrist = P(WRIST);
-    const from = (name) => rest[name].p.clone().sub(rest.wrist.p);
+    const from = (name) => rest[name].p.clone().sub(rest.wrist.p).multiplyScalar(person.size);
     const restNormal = from('index-finger-phalanx-proximal').cross(
       from('pinky-finger-phalanx-proximal'),
     );
     const to = (p) => P(p).sub(wrist);
+    for (const name in bones)
+      if (rest[name] && /wrist|finger|thumb/.test(name)) bones[name].scale.setScalar(person.size);
     const normal = to(SHAPE[1][0]).cross(to(SHAPE[4][0]));
     const turn = basis(to(SHAPE[2][0]), normal.normalize()).multiply(
       basis(from('middle-finger-phalanx-proximal'), restNormal.normalize()).invert(),
@@ -146,7 +157,12 @@
     FINGERS.forEach((finger, f) => {
       const names = jointNames(finger);
       const up = lift?.finger === f ? lift.mm : 0;
-      const points = SHAPE[f].map((p, k) => P([p[0], p[1] + up * [0, 0.35, 0.75, 1][k], p[2]]));
+      const points = SHAPE[f].map((p, k) =>
+        P([p[0], p[1] + up * [0, 0.35, 0.75, 1][k], p[2]])
+          .sub(wrist)
+          .multiplyScalar(person.size)
+          .add(wrist),
+      );
       const targets = f === 0 ? points.slice(1) : points;
       const at = from(names[0]).applyQuaternion(turn).add(wrist);
       names.forEach((name, k) => {
@@ -155,7 +171,7 @@
           bones[name].quaternion.copy(bones[names[k - 1]].quaternion);
           return;
         }
-        const bone = rest[names[k + 1]].p.clone().sub(rest[name].p);
+        const bone = rest[names[k + 1]].p.clone().sub(rest[name].p).multiplyScalar(person.size);
         const now = bone.clone().applyQuaternion(turn).normalize();
         const rotation = new T.Quaternion()
           .setFromUnitVectors(now, targets[k].clone().sub(at).normalize())
@@ -172,6 +188,7 @@
     await FilesetResolver.forVisionTasks(`${MP}/wasm`),
     {
       baseOptions: {
+        delegate: 'GPU',
         modelAssetPath:
           'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
       },
@@ -233,6 +250,7 @@
       return [4, 8, 12, 16, 20].map((i) => (points[i][1] - points[0][1]) / size);
     };
     const rows = [];
+    const started = performance.now();
     for (const h of [50, 80])
       for (const t of [0, 3, 6, 9, 12]) {
         const row = { height: h, tilt: t, tries: 0, lost: 0, right: 0, fingers: [0, 0, 0, 0, 0] };
@@ -243,8 +261,8 @@
             for (let finger = 0; finger < 5; finger++) {
               let up;
               let down;
-              for (const mm of [0, 0, 0, 7, 14, 20, 20, 20]) up = see({ hand, finger, mm });
-              for (const mm of [13, 6, 0, 0, 0]) down = see({ hand, finger, mm });
+              for (const mm of [0, 0, 10, 20, 20]) up = see({ hand, finger, mm });
+              for (const mm of [10, 0, 0]) down = see({ hand, finger, mm });
               const [a, b] = [read(up, hand), read(down, hand)];
               row.tries++;
               if (!a || !b) {
@@ -258,11 +276,17 @@
               }
             }
           msg.textContent = `評価中 高さ${h}mm 上向き${t}°`;
-          await new Promise((done) => setTimeout(done));
+          // 隠れたタブでは setTimeout が遅くなるので、MessageChannel で画面に順番を返す
+          await new Promise((done) => {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = done;
+            channel.port2.postMessage(0);
+          });
         }
         rows.push(row);
       }
     window.RESULT = rows;
+    window.SECONDS = Math.round((performance.now() - started) / 1000);
     msg.textContent = '評価が終わりました';
     const table = document.createElement('pre');
     table.textContent = rows
