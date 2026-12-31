@@ -84,13 +84,25 @@ export async function run({ noise = 5, tremor = 0.3, reps = 3, seed = 1 } = {}) 
     context.putImageData(image, 0, 0);
     time += FRAME_MS;
     const result = landmarker.detectForVideo(canvas, time);
-    const hands = result.landmarks
-      .map((lm) => lm.map((p) => [p.x * W, p.y * H]))
-      .sort((a, b) => a[0][0] - b[0][0]);
+    // 映像の左半分の手を0、右半分の手を1とする。見つからない手は空
+    const hands = [null, null];
+    for (const lm of result.landmarks)
+      hands[lm[0].x < 0.5 ? 0 : 1] = lm.map((p) => [p.x * W, p.y * H]);
     return { gray, hands };
   };
   // 1回分: 打鍵(なければ静止)の間、調べる指の下がり幅の最大を2つの方法で出す
+  let frames = 0;
+  let lost = 0;
+  // 手を見失ったら、滑らせて見つけ直させる
+  const reacquire = (hand) => {
+    for (let i = 0; i < 200; i++) {
+      slide(45 * Math.sin(i / 30));
+      if (shoot(null).hands[hand] && Math.abs(Math.sin(i / 30)) < 0.05) break;
+    }
+    slide(0);
+  };
   const trial = async (tap, watch) => {
+    for (const { hand } of watch) if (!shoot(null).hands[hand]) reacquire(hand);
     const series = watch.map(() => ({ lm: [], flow: [] }));
     let last = null;
     for (let i = 0; i < 20; i++) {
@@ -98,7 +110,11 @@ export async function run({ noise = 5, tremor = 0.3, reps = 3, seed = 1 } = {}) 
       let up = 0;
       if (tap && t >= 0 && t <= 360) up = t < 180 ? t / 180 : t < 280 ? 1 : 1 - (t - 280) / 80;
       const now = shoot(tap && up ? { ...tap, mm: tap.mm * up } : null);
-      if (now.hands.length !== 2) return null;
+      frames++;
+      if (watch.some(({ hand }) => !now.hands[hand])) {
+        lost++;
+        return null;
+      }
       watch.forEach(({ hand, finger }, k) => {
         const p = now.hands[hand];
         const size = Math.max(
@@ -150,7 +166,13 @@ export async function run({ noise = 5, tremor = 0.3, reps = 3, seed = 1 } = {}) 
         }
   landmarker.close();
   // 静止中の誤りが同じ割合になる基準をそれぞれ決めて、拾える割合を比べる
-  const summary = { noise, tremor, idle: idle.length, msPerFinger: flowMs / flowFrames };
+  const summary = {
+    noise,
+    tremor,
+    lost: lost / frames,
+    idle: idle.length,
+    msPerFinger: flowMs / flowFrames,
+  };
   for (const method of ['lm', 'flow']) {
     const sorted = idle.map((x) => x[method]).sort((a, b) => a - b);
     for (const rate of [0.01, 0.05]) {
