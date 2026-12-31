@@ -114,14 +114,48 @@ async function replay(path) {
       '__hit(trackedHands.find((h) => h.id === hand), f); exam?.log.push({',
     );
   const hits = [];
+  // どの指が、どの段階で止まったか(打鍵の切れ端ごとに集める)
+  let traces = [];
+  const trace = (hand, f, stage, reason, value) =>
+    hand && traces.push({ hand: hand.lm[0].x < 0.5 ? 0 : 1, f, stage, reason, value });
   const hit = (hand, f, how) =>
     hand && hits.push({ t: now, hand: hand.lm[0].x < 0.5 ? 0 : 1, f, how });
-  const Async = Object.getPrototypeOf(async () => {}).constructor;
-  await new Async(...Object.keys(stubs), '_vision', '__hit', source)(
-    ...Object.values(stubs),
-    vision,
-    hit,
+  // 鳴らす直前の条件を、指ごと・コマごとに残す
+  const gate = 's.cand ??= { t, peak: 0, pos: [], z: [], drop: 0 };';
+  if (!source.includes(gate)) throw new Error('PROBEの場所がない');
+  source = source.replace(
+    'const above = S.fingers.map(',
+    '__probe(hand, t, S.fingers.map((s, f) => s.cand && { pos: s.cand.pos.length, age: Math.round(t - s.cand.t), speed: +speed[f].toFixed(2), peak: +s.cand.peak.toFixed(2), voice: !!s.voice }), drop.map((d) => +d.toFixed(3)), S.fingers.map((s) => !!s.voice)); const above = S.fingers.map(',
   );
+  source = source.replace(
+    "function traceStrike(hand, f, stage, reason, value = null, unit = '') {",
+    '$& __trace(trackedHands.find((h) => h.id === hand), f, stage, reason, value);',
+  );
+  let probes = [];
+  const probe = (hand, t, cands, drop, voices) => {
+    const h = trackedHandOf(hand);
+    if (h !== null) probes.push({ t: Math.round(t), hand: h, cands, drop, voices });
+  };
+  source = source.replace(
+    'let trackedHands = [];',
+    'let trackedHands = []; __bind(() => trackedHands);',
+  );
+  let tracked = () => [];
+  const bind = (f) => (tracked = f);
+  const trackedHandOf = (id) => {
+    const h = tracked().find((x) => x.id === id);
+    return h ? (h.lm[0].x < 0.5 ? 0 : 1) : null;
+  };
+  const Async = Object.getPrototypeOf(async () => {}).constructor;
+  await new Async(
+    ...Object.keys(stubs),
+    '_vision',
+    '__hit',
+    '__trace',
+    '__probe',
+    '__bind',
+    source,
+  )(...Object.values(stubs), vision, hit, trace, probe, bind);
   await elements.go.onclick();
 
   // 傾き: 上向き config.tilt 度のセンサー値(記録の条件)
@@ -186,7 +220,18 @@ async function replay(path) {
   for (let i = 0; i < 60; i++) await step(next('still'));
   const result = { right: 0, miss: 0, wrongFinger: 0, otherHand: 0, extra: 0, taps: 0 };
   const byFinger = FINGERS.map(() => [0, 0]);
-  for (const clip of data.taps.slice(20)) {
+  let state = (data.config.seed ?? 1) * 7919;
+  const draw = () => (state = (state * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  // cg-record.js が使った隣の指のつられの強さを、同じ乱数で作り直す
+  const script = data.taps.map(() => ({
+    mm: 12 + 16 * draw(),
+    speed: 0.8 + 0.6 * draw(),
+    couple: draw() * 1.2,
+  }));
+  for (const [index, clip] of data.taps.entries()) {
+    if (index < 20) continue;
+    traces = [];
+    probes = [];
     const from = hits.length;
     const start = now;
     for (const frame of clip.frames) await step(frame);
@@ -201,6 +246,40 @@ async function replay(path) {
     else if (heard.some((h) => h.hand === clip.hand)) result.wrongFinger++;
     else result.otherHand++;
     result.extra += heard.length - (heard.length ? 1 : 0);
+    if (process.env.PROBE && !good) {
+      const rows = probes.filter((x) => x.hand === clip.hand);
+      console.log(
+        'P ' +
+          JSON.stringify({
+            f: clip.finger,
+            mm: clip.mm,
+            rows: rows.map((x) => ({
+              d: x.drop[clip.finger],
+              v: x.voices[clip.finger],
+              c: x.cands[clip.finger],
+            })),
+          }),
+      );
+    }
+    if (process.env.WHY) {
+      const mine = traces.filter((x) => x.hand === clip.hand && x.f === clip.finger);
+      const deepest = mine.sort((a, b) => b.stage - a.stage)[0];
+      console.log(
+        'WHY ' +
+          JSON.stringify({
+            ...script[index],
+            checkMm: clip.mm,
+            hand: clip.hand,
+            f: clip.finger,
+            heard: heard.map((h) => ({
+              other: h.hand !== clip.hand,
+              f: h.f,
+              t: Math.round(h.t - start),
+            })),
+            why: good ? null : deepest ? `${deepest.stage}:${deepest.reason}` : '記録なし',
+          }),
+      );
+    }
     if (process.env.DUMP) {
       const list = heard.map(
         (h) =>
