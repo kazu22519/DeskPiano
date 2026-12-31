@@ -125,16 +125,17 @@ async function replay(path) {
   if (!source.includes(gate)) throw new Error('PROBEの場所がない');
   source = source.replace(
     'const above = S.fingers.map(',
-    '__probe(hand, t, S.fingers.map((s, f) => s.cand && { pos: s.cand.pos.length, age: Math.round(t - s.cand.t), speed: +speed[f].toFixed(2), peak: +s.cand.peak.toFixed(2), voice: !!s.voice }), drop.map((d) => +d.toFixed(3)), S.fingers.map((s) => !!s.voice)); const above = S.fingers.map(',
+    '__probe(hand, t, S.fingers.map((s, f) => s.cand && { pos: s.cand.pos.length, age: Math.round(t - s.cand.t), speed: +speed[f].toFixed(2), peak: +s.cand.peak.toFixed(2), voice: !!s.voice }), drop.map((d) => +d.toFixed(3)), S.fingers.map((s) => !!s.voice), S.fingers.map((s) => Math.round(s.height ?? 0)), [0, 1, 2, 3, 4].map((f) => +(needOf(f) * (f ? 1 : 1.4)).toFixed(3)), contactPlane ? Math.round(contactTolerance()) : null); const above = S.fingers.map(',
   );
   source = source.replace(
     "function traceStrike(hand, f, stage, reason, value = null, unit = '') {",
     '$& __trace(trackedHands.find((h) => h.id === hand), f, stage, reason, value);',
   );
   let probes = [];
-  const probe = (hand, t, cands, drop, voices) => {
+  const probe = (hand, t, cands, drop, voices, heights, needs, tolerance) => {
     const h = trackedHandOf(hand);
-    if (h !== null) probes.push({ t: Math.round(t), hand: h, cands, drop, voices });
+    if (h !== null)
+      probes.push({ t: Math.round(t), hand: h, cands, drop, voices, heights, needs, tolerance });
   };
   source = source.replace(
     'let trackedHands = [];',
@@ -246,6 +247,26 @@ async function replay(path) {
     else if (heard.some((h) => h.hand === clip.hand)) result.wrongFinger++;
     else result.otherHand++;
     result.extra += heard.length - (heard.length ? 1 : 0);
+    if (process.env.HEIGHT) {
+      const mine = probes.filter((x) => x.hand === clip.hand);
+      console.log(
+        'H ' +
+          JSON.stringify({
+            f: clip.finger,
+            hand: clip.hand,
+            good: !!good,
+            script: script[index],
+            rows: mine.map((x) => [
+              x.t - Math.round(start),
+              x.heights[clip.finger],
+              x.drop[clip.finger],
+              x.needs[clip.finger],
+              x.cands[clip.finger]?.pos ?? null,
+              x.tolerance,
+            ]),
+          }),
+      );
+    }
     if (process.env.PROBE && !good) {
       const rows = probes.filter((x) => x.hand === clip.hand);
       console.log(
